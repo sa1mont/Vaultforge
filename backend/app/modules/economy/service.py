@@ -83,7 +83,7 @@ async def list_wallets(session: AsyncSession, player_id: UUID) -> list[WalletRea
     return [WalletRead.model_validate(row) for row in rows]
 
 
-async def _lock_wallets(
+async def lock_wallets(
     session: AsyncSession, *wallet_ids: UUID | None,
 ) -> dict[UUID, Wallet]:
     """Lock all affected wallets in the same order for every operation."""
@@ -155,86 +155,103 @@ async def _replay(
 async def execute_operation(
     session: AsyncSession, command: OperationCommand,
 ) -> OperationResult:
+    async with session.begin():
+        return await execute_operation_in_transaction(session, command)
+
+
+async def execute_operation_in_transaction(
+    session: AsyncSession, command: OperationCommand,
+    locked_wallets: dict[UUID, Wallet] | None = None,
+) -> OperationResult:
+    """Do not commit; outer use case owns the unit of work."""
+    if not session.in_transaction():
+        raise RuntimeError("Economy operation requires an active transaction")
     validate_command(command)
 
-    async with session.begin():
-        existing = await _find_by_key(session, command.idempotency_key)
-        if existing is not None:
-            return await _replay(session, command, existing)
+    existing = await _find_by_key(session, command.idempotency_key)
+    if existing is not None:
+        return await _replay(session, command, existing)
 
-        wallets = await _lock_wallets(
+    wallets = locked_wallets
+    if wallets is None:
+        wallets = await lock_wallets(
             session, command.source_wallet_id, command.target_wallet_id,
         )
-        source = wallets.get(command.source_wallet_id)
-        target = wallets.get(command.target_wallet_id)
+    else:
+        required = {wallet_id for wallet_id in (
+            command.source_wallet_id, command.target_wallet_id,
+        ) if wallet_id is not None}
+        if not required.issubset(wallets):
+            raise RuntimeError("Missing prelocked wallets")
+    source = wallets.get(command.source_wallet_id)
+    target = wallets.get(command.target_wallet_id)
 
-        if source is not None and target is not None:
-            if source.currency_code != target.currency_code:
-                raise EconomyError("currency_mismatch", "Wallets use different currencies")
+    if source is not None and target is not None:
+        if source.currency_code != target.currency_code:
+            raise EconomyError("currency_mismatch", "Wallets use different currencies")
 
-        currency = source.currency_code if source is not None else target.currency_code
+    currency = source.currency_code if source is not None else target.currency_code
 
-        # Reserve the globally unique command key in the *same* transaction,
-        # before changing either balance. ON CONFLICT resolves concurrent retries.
-        statement = (
-            insert(EconomyTransaction)
-            .values(
-                id=uuid4(),
-                idempotency_key=command.idempotency_key,
-                kind=command.kind,
-                currency_code=currency,
-                amount=command.amount,
-                source_wallet_id=command.source_wallet_id,
-                target_wallet_id=command.target_wallet_id,
-            )
-            .on_conflict_do_nothing(index_elements=[EconomyTransaction.idempotency_key])
-            .returning(EconomyTransaction)
+    # Reserve the globally unique command key in the *same* transaction,
+    # before changing either balance. ON CONFLICT resolves concurrent retries.
+    statement = (
+        insert(EconomyTransaction)
+        .values(
+            id=uuid4(),
+            idempotency_key=command.idempotency_key,
+            kind=command.kind,
+            currency_code=currency,
+            amount=command.amount,
+            source_wallet_id=command.source_wallet_id,
+            target_wallet_id=command.target_wallet_id,
         )
-        transaction = (await session.execute(statement)).scalar_one_or_none()
+        .on_conflict_do_nothing(index_elements=[EconomyTransaction.idempotency_key])
+        .returning(EconomyTransaction)
+    )
+    transaction = (await session.execute(statement)).scalar_one_or_none()
 
-        if transaction is None:
-            # Under PostgreSQL READ COMMITTED, this new statement can see the
-            # transaction whose successful insert caused the conflict.
-            existing = await _find_by_key(session, command.idempotency_key)
-            if existing is None:
-                raise EconomyError("retry_required", "Retry the operation with the same key")
-            return await _replay(session, command, existing)
+    if transaction is None:
+        # Under PostgreSQL READ COMMITTED, this new statement can see the
+        # transaction whose successful insert caused the conflict.
+        existing = await _find_by_key(session, command.idempotency_key)
+        if existing is None:
+            raise EconomyError("retry_required", "Retry the operation with the same key")
+        return await _replay(session, command, existing)
 
-        plan = plan_balances(
-            command,
-            source.balance if source is not None else None,
-            target.balance if target is not None else None,
-        )
+    plan = plan_balances(
+        command,
+        source.balance if source is not None else None,
+        target.balance if target is not None else None,
+    )
 
-        if source is not None:
-            assert plan.source_after is not None
-            source.balance = plan.source_after
-            source.version += 1
-            session.add(LedgerEntry(
-                transaction_id=transaction.id, wallet_id=source.id,
-                wallet_version=source.version,
-                currency_code=currency, delta=-command.amount,
-                balance_after=plan.source_after,
-            ))
+    if source is not None:
+        assert plan.source_after is not None
+        source.balance = plan.source_after
+        source.version += 1
+        session.add(LedgerEntry(
+            transaction_id=transaction.id, wallet_id=source.id,
+            wallet_version=source.version,
+            currency_code=currency, delta=-command.amount,
+            balance_after=plan.source_after,
+        ))
 
-        if target is not None:
-            assert plan.target_after is not None
-            target.balance = plan.target_after
-            target.version += 1
-            session.add(LedgerEntry(
-                transaction_id=transaction.id, wallet_id=target.id,
-                wallet_version=target.version,
-                currency_code=currency, delta=command.amount,
-                balance_after=plan.target_after,
-            ))
+    if target is not None:
+        assert plan.target_after is not None
+        target.balance = plan.target_after
+        target.version += 1
+        session.add(LedgerEntry(
+            transaction_id=transaction.id, wallet_id=target.id,
+            wallet_version=target.version,
+            currency_code=currency, delta=command.amount,
+            balance_after=plan.target_after,
+        ))
 
-        await session.flush()
+    await session.flush()
 
-        result = OperationResult(
-            replayed=False, transaction=await _receipt(session, transaction),
-        )
+    result = OperationResult(
+        replayed=False, transaction=await _receipt(session, transaction),
+    )
 
-    # The transaction, balance changes and journal all committed together.
     return result
 
 

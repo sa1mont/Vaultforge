@@ -6,4 +6,6 @@ from app.modules.inventory.models import Inventory, InventoryStack
 
 from app.modules.economy.models import Currency, Wallet, EconomyTransaction, LedgerEntry
 
-__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry"]
+from app.modules.marketplace.models import MarketListing, MarketPurchase, MarketCommand
+
+__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand"]

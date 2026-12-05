@@ -23,7 +23,7 @@ def _slot_state(stack: InventoryStack) -> SlotState:
     return SlotState(stack.slot_index, stack.item_template_id, stack.quantity)
 
 
-async def _lock_inventories(
+async def lock_inventories(
     session: AsyncSession, *inventory_ids: UUID,
 ) -> dict[UUID, Inventory]:
     """Every inventory write takes the same lock, in UUID order."""
@@ -155,45 +155,82 @@ async def create_warehouse(
     return result
 
 
+async def add_items_in_transaction(
+    session: AsyncSession, inventory: Inventory,
+    item_template_id: UUID, quantity: int,
+) -> None:
+    """Caller must already own the transaction and inventory row lock."""
+    if not session.in_transaction():
+        raise RuntimeError("Inventory mutation requires an active transaction")
+
+    inventory_id = inventory.id
+    item = await _get_template(session, item_template_id)
+
+    statement = (
+        select(InventoryStack)
+        .where(InventoryStack.inventory_id == inventory_id)
+        .order_by(InventoryStack.slot_index)
+        .execution_options(populate_existing=True)
+    )
+    stacks = (await session.scalars(statement)).all()
+    by_slot = {stack.slot_index: stack for stack in stacks}
+
+    allocations = plan_add(
+        [_slot_state(stack) for stack in stacks],
+        item.id, inventory.capacity, item.max_stack, quantity,
+    )
+
+    for allocation in allocations:
+        existing = by_slot.get(allocation.slot_index)
+        if existing is not None:
+            existing.quantity += allocation.quantity
+        else:
+            session.add(InventoryStack(
+                inventory_id=inventory_id,
+                item_template_id=item.id,
+                slot_index=allocation.slot_index,
+                quantity=allocation.quantity,
+            ))
+
+    await session.flush()
+
+
+async def remove_items_in_transaction(
+    session: AsyncSession, inventory: Inventory,
+    slot_index: int, quantity: int,
+) -> UUID:
+    """Remove a quantity from an already locked slot and return its template ID."""
+    if not session.in_transaction():
+        raise RuntimeError("Inventory mutation requires an active transaction")
+    if quantity <= 0:
+        raise ValueError("Quantity must be positive")
+
+    _check_slot(inventory, slot_index)
+    stack = await _get_stack(session, inventory.id, slot_index)
+
+    if stack is None:
+        raise InventoryError("slot_empty", "Source slot is empty")
+    if quantity > stack.quantity:
+        raise InventoryError("insufficient_quantity", "Source stack has fewer items")
+
+    item_id = stack.item_template_id
+
+    if quantity == stack.quantity:
+        await session.delete(stack)
+    else:
+        stack.quantity -= quantity
+
+    await session.flush()
+    return item_id
+
+
 async def add_items(
     session: AsyncSession, inventory_id: UUID,
     item_template_id: UUID, quantity: int,
 ) -> InventoryRead:
     async with session.begin():
-        inventory = (await _lock_inventories(session, inventory_id))[inventory_id]
-        item = await _get_template(session, item_template_id)
-
-        statement = (
-            select(InventoryStack)
-            .where(InventoryStack.inventory_id == inventory_id)
-            .order_by(InventoryStack.slot_index)
-            .execution_options(populate_existing=True)
-        )
-        stacks = (await session.scalars(statement)).all()
-        by_slot = {stack.slot_index: stack for stack in stacks}
-
-        allocations = plan_add(
-            [_slot_state(stack) for stack in stacks],
-            item.id,
-            inventory.capacity,
-            item.max_stack,
-            quantity,
-        )
-
-        # No database stack is changed until the complete allocation is known.
-        for allocation in allocations:
-            existing = by_slot.get(allocation.slot_index)
-            if existing is not None:
-                existing.quantity += allocation.quantity
-            else:
-                session.add(InventoryStack(
-                    inventory_id=inventory_id,
-                    item_template_id=item.id,
-                    slot_index=allocation.slot_index,
-                    quantity=allocation.quantity,
-                ))
-
-        await session.flush()
+        inventory = (await lock_inventories(session, inventory_id))[inventory_id]
+        await add_items_in_transaction(session, inventory, item_template_id, quantity)
         result = await get_inventory(session, inventory_id)
 
     return result
@@ -203,25 +240,9 @@ async def remove_items(
     session: AsyncSession, inventory_id: UUID,
     slot_index: int, quantity: int,
 ) -> InventoryRead:
-    if quantity <= 0:
-        raise ValueError("Quantity must be positive")
-
     async with session.begin():
-        inventory = (await _lock_inventories(session, inventory_id))[inventory_id]
-        _check_slot(inventory, slot_index)
-        stack = await _get_stack(session, inventory_id, slot_index)
-
-        if stack is None:
-            raise InventoryError("slot_empty", "Source slot is empty")
-        if quantity > stack.quantity:
-            raise InventoryError("insufficient_quantity", "Source stack has fewer items")
-
-        if quantity == stack.quantity:
-            await session.delete(stack)
-        else:
-            stack.quantity -= quantity
-
-        await session.flush()
+        inventory = (await lock_inventories(session, inventory_id))[inventory_id]
+        await remove_items_in_transaction(session, inventory, slot_index, quantity)
         result = await get_inventory(session, inventory_id)
 
     return result
@@ -233,7 +254,7 @@ async def move_items(
     target_slot: int, quantity: int,
 ) -> MoveItemsResult:
     async with session.begin():
-        locked = await _lock_inventories(
+        locked = await lock_inventories(
             session, source_inventory_id, target_inventory_id,
         )
         source_inventory = locked[source_inventory_id]

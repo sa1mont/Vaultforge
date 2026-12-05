@@ -1,8 +1,8 @@
 # Vaultforge — Inventory & Economy Engine
 
-**v0.3.0 Economy & Wallets** — третий этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
+**v0.4.0 Marketplace** — четвёртый этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
 
-Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Торговля, фоновые задачи и frontend пока не реализованы.
+Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Рынок поддерживает резервирование предметов, частичные покупки, отмену лотов, атомарные платежи и повтор безопасных запросов. Крафт, фоновые задачи и frontend пока не реализованы.
 
 ## Стек
 
@@ -47,7 +47,7 @@ docker compose run --rm api python -m alembic current
 docker compose run --rm api python -m alembic check
 ~~~
 
-`current` должен показать `0002_economy (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
+`current` должен показать `0003_marketplace (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
 
 Не запускайте auto-create таблиц и не генерируйте повторно первую миграцию. Для изменений схемы создавайте новые миграции.
 
@@ -91,7 +91,7 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "\dt"
 docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i.kind, i.capacity FROM players p JOIN inventories i ON i.player_id=p.id;"
 ~~~
 
-Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries и alembic_version.
+Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries, market_listings, market_purchases, market_commands и alembic_version.
 
 ## Catalog & Inventory API
 
@@ -134,6 +134,25 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 
 Подробнее о миграции и сценариях: [UPDATE-v0.3.0.md](UPDATE-v0.3.0.md).
 
+## Marketplace API
+
+Префикс /api/v1/marketplace:
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| POST | /listings | Выставить предметы из одного слота |
+| GET | /listings | Лоты (status, item_template_id, seller_player_id, limit, offset) |
+| GET | /listings/{listing_id} | Текущее состояние лота |
+| POST | /listings/{listing_id}/buy | Частичная или полная покупка |
+| POST | /listings/{listing_id}/cancel | Вернуть оставшиеся предметы продавцу |
+| GET | /purchases/{purchase_id} | Квитанция покупки |
+
+При размещении предметы удаляются из исходной стопки и резервируются в лоте. При покупке предметы поступают покупателю, виртуальная валюта переводится продавцу, а остаток лота обновляется в общей транзакции. При отмене оставшиеся предметы возвращаются в выбранный инвентарь продавца; если места недостаточно, вся отмена откатывается.
+
+Команды list/buy/cancel требуют UUID idempotency_key, общий для всех трёх типов рыночных команд. Повтор возвращает исходную квитанцию с replayed=true; для актуального состояния используется GET /listings/{listing_id}. Повтор той же команды с изменёнными параметрами возвращает 409.
+
+Сценарии, команды миграции и проверки: [UPDATE-v0.4.0.md](UPDATE-v0.4.0.md).
+
 ## Автоматические тесты
 
 Образ API на этом этапе является development-образом и включает тестовые зависимости.
@@ -157,7 +176,7 @@ docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m alembic upg
 docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m pytest -m integration -v
 ~~~
 
-Тесты игроков, инвентаря и экономики проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал и защиту от повторных запросов. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
+Тесты игроков, инвентаря, экономики и рынка проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал, защиту от повторных запросов, резервирование и частичную продажу, откат неудачного платежа и конкурентные покупки. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
 
 ## Локальная разработка без контейнера API
 
@@ -211,13 +230,15 @@ backend/
 │   │   │   └── router.py
 │   │   ├── catalog/  # models, schemas, service, router
 │   │   ├── inventory/  # models, schemas, domain, service, router
-│   │   └── economy/  # models, schemas, domain, service, router
+│   │   ├── economy/  # models, schemas, domain, service, router
+│   │   └── marketplace/  # models, schemas, domain, service, router
 │   └── main.py
 ├── alembic/
 │   ├── env.py
 │   └── versions/
 │       ├── 0001_foundation.py
-│       └── 0002_economy.py
+│       ├── 0002_economy.py
+│       └── 0003_marketplace.py
 └── tests/
 ~~~
 
