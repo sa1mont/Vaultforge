@@ -114,3 +114,39 @@ def plan_move(
         source_remaining=source.quantity - quantity,
         target_total=target_total,
     )
+
+
+def plan_remove_requirements(
+    stacks: list[SlotState],
+    requirements: dict[UUID, int],
+    capacity: int,
+) -> list[Allocation]:
+    """Plan an all-or-nothing withdrawal across slots, ordered by slot index.
+
+    Allocation.quantity represents a positive quantity to remove.
+    """
+    if capacity < 1 or not requirements or any(
+        type(quantity) is not int or quantity <= 0 for quantity in requirements.values()
+    ):
+        raise ValueError("Invalid withdrawal requirements")
+    occupied: set[int] = set()
+    for stack in stacks:
+        if (
+            not 0 <= stack.slot_index < capacity
+            or stack.quantity <= 0
+            or stack.slot_index in occupied
+        ):
+            raise InventoryError("invalid_inventory_state", "Stored inventory violates slot rules")
+        occupied.add(stack.slot_index)
+
+    remaining = dict(requirements)
+    allocations: list[Allocation] = []
+    for stack in sorted(stacks, key=lambda value: value.slot_index):
+        amount = min(stack.quantity, remaining.get(stack.item_template_id, 0))
+        if amount:
+            allocations.append(Allocation(stack.slot_index, amount))
+            remaining[stack.item_template_id] -= amount
+
+    if any(remaining.values()):
+        raise InventoryError("insufficient_materials", "Not enough materials for the full recipe")
+    return allocations

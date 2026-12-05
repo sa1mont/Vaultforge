@@ -8,4 +8,6 @@ from app.modules.economy.models import Currency, Wallet, EconomyTransaction, Led
 
 from app.modules.marketplace.models import MarketListing, MarketPurchase, MarketCommand
 
-__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand"]
+from app.modules.crafting.models import Recipe, RecipeInput, RecipeOutput, CraftingJob, CraftingCommand
+
+__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand", "Recipe", "RecipeInput", "RecipeOutput", "CraftingJob", "CraftingCommand"]

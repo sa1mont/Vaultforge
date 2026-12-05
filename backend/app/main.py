@@ -10,6 +10,7 @@ from app.modules.catalog.router import router as catalog_router
 from app.modules.inventory.router import router as inventory_router
 from app.modules.economy.router import router as economy_router
 from app.modules.marketplace.router import router as marketplace_router
+from app.modules.crafting.router import router as crafting_router
 
 
 @asynccontextmanager
@@ -22,7 +23,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Vaultforge",
-    version="0.4.0",
+    version="0.5.0",
     description="Virtual inventory and economy engine.",
     lifespan=lifespan,
 )
@@ -36,3 +37,5 @@ app.include_router(inventory_router, prefix="/api/v1")
 app.include_router(economy_router, prefix="/api/v1")
 
 app.include_router(marketplace_router, prefix="/api/v1")
+
+app.include_router(crafting_router, prefix="/api/v1")

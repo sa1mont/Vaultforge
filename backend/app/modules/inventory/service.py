@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.models import ItemTemplate
 from app.modules.inventory.domain import (
-    InventoryError, SlotState, plan_add, plan_move,
+    InventoryError, SlotState, plan_add, plan_move, plan_remove_requirements,
 )
 from app.modules.inventory.models import Inventory, InventoryStack
 from app.modules.inventory.schemas import (
@@ -222,6 +222,34 @@ async def remove_items_in_transaction(
 
     await session.flush()
     return item_id
+
+
+
+async def remove_requirements_in_transaction(
+    session: AsyncSession, inventory: Inventory,
+    requirements: dict[UUID, int],
+) -> None:
+    """Caller owns the transaction and inventory lock; consume all requirements or none."""
+    if not session.in_transaction():
+        raise RuntimeError("Inventory mutation requires an active transaction")
+    statement = (
+        select(InventoryStack)
+        .where(InventoryStack.inventory_id == inventory.id)
+        .order_by(InventoryStack.slot_index)
+        .execution_options(populate_existing=True)
+    )
+    stacks = (await session.scalars(statement)).all()
+    by_slot = {stack.slot_index: stack for stack in stacks}
+    allocations = plan_remove_requirements(
+        [_slot_state(stack) for stack in stacks], requirements, inventory.capacity,
+    )
+    for allocation in allocations:
+        stack = by_slot[allocation.slot_index]
+        if allocation.quantity == stack.quantity:
+            await session.delete(stack)
+        else:
+            stack.quantity -= allocation.quantity
+    await session.flush()
 
 
 async def add_items(

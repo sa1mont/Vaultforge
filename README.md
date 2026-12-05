@@ -1,8 +1,8 @@
 # Vaultforge — Inventory & Economy Engine
 
-**v0.4.0 Marketplace** — четвёртый этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
+**v0.5.0 Crafting Engine** — пятый этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
 
-Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Рынок поддерживает резервирование предметов, частичные покупки, отмену лотов, атомарные платежи и повтор безопасных запросов. Крафт, фоновые задачи и frontend пока не реализованы.
+Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Рынок поддерживает резервирование предметов, частичные покупки, отмену лотов, атомарные платежи и повтор безопасных запросов. Crafting Engine поддерживает неизменяемые рецепты, пакетное производство, резервирование ингредиентов, завершение и отмену заданий. Автоматический worker и frontend пока не реализованы.
 
 ## Стек
 
@@ -47,7 +47,7 @@ docker compose run --rm api python -m alembic current
 docker compose run --rm api python -m alembic check
 ~~~
 
-`current` должен показать `0003_marketplace (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
+`current` должен показать `0004_crafting (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
 
 Не запускайте auto-create таблиц и не генерируйте повторно первую миграцию. Для изменений схемы создавайте новые миграции.
 
@@ -91,7 +91,7 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "\dt"
 docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i.kind, i.capacity FROM players p JOIN inventories i ON i.player_id=p.id;"
 ~~~
 
-Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries, market_listings, market_purchases, market_commands и alembic_version.
+Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries, market_listings, market_purchases, market_commands, recipes, recipe_inputs, recipe_outputs, crafting_jobs, crafting_commands и alembic_version.
 
 ## Catalog & Inventory API
 
@@ -153,6 +153,27 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 
 Сценарии, команды миграции и проверки: [UPDATE-v0.4.0.md](UPDATE-v0.4.0.md).
 
+## Crafting API
+
+Префикс /api/v1/crafting:
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| POST | /recipes | Создать неизменяемый рецепт |
+| GET | /recipes | Список рецептов (limit, offset) |
+| GET | /recipes/{recipe_id} | Рецепт с ингредиентами и результатами |
+| POST | /jobs | Запустить пакетное производство, резервируя ингредиенты |
+| GET | /jobs | Задания (player_id, status, ready_only, limit, offset) |
+| GET | /jobs/{job_id} | Актуальное состояние задания |
+| POST | /jobs/{job_id}/complete | Выдать результат после ready_at |
+| POST | /jobs/{job_id}/cancel | Вернуть зарезервированные ингредиенты |
+
+Задания имеют состояния pending, completed, cancelled. Готовое к получению задание всё ещё pending, пока не завершено. PostgreSQL хранит started_at и ready_at, время старта рассчитывается после блокировки и резервирования. Завершение и отмена атомарно записывают ресурсы, меняют статус и фиксируют ответ команды. При заполненном инвентаре ресурсы не теряются: задание остаётся pending, можно освободить место или выбрать другой собственный инвентарь.
+
+Рецепт нельзя изменять или удалять через API — для новой версии создаётся новый код. Размер пакета 1–100, время задания до 24 часов, количество каждого вида материала в пакете до 1 000 000. Крафт использует обычные UUID-ключи идемпотентности для start/complete/cancel. Снимки успешных ответов сохраняются независимо от последующих изменений состояния. Команды завершения/отмены возвращают 200, новая команда старта — 201, повтор старта — 200.
+
+В этой версии завершение запускается REST-запросом, фонового worker пока нет. Подробный сценарий: [UPDATE-v0.5.0.md](UPDATE-v0.5.0.md).
+
 ## Автоматические тесты
 
 Образ API на этом этапе является development-образом и включает тестовые зависимости.
@@ -176,7 +197,7 @@ docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m alembic upg
 docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m pytest -m integration -v
 ~~~
 
-Тесты игроков, инвентаря, экономики и рынка проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал, защиту от повторных запросов, резервирование и частичную продажу, откат неудачного платежа и конкурентные покупки. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
+Тесты игроков, инвентаря, экономики, рынка и крафта проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал, защиту от повторных запросов, резервирование и частичную продажу, откат неудачного платежа конкурентные покупки, атомарное резервирование нескольких материалов, срок готовности, откат при нехватке места, гонку завершения и отмены. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
 
 ## Локальная разработка без контейнера API
 
@@ -231,14 +252,16 @@ backend/
 │   │   ├── catalog/  # models, schemas, service, router
 │   │   ├── inventory/  # models, schemas, domain, service, router
 │   │   ├── economy/  # models, schemas, domain, service, router
-│   │   └── marketplace/  # models, schemas, domain, service, router
+│   │   ├── marketplace/  # models, schemas, domain, service, router
+│   │   └── crafting/  # models, schemas, domain, service, router
 │   └── main.py
 ├── alembic/
 │   ├── env.py
 │   └── versions/
 │       ├── 0001_foundation.py
 │       ├── 0002_economy.py
-│       └── 0003_marketplace.py
+│       ├── 0003_marketplace.py
+│       └── 0004_crafting.py
 └── tests/
 ~~~
 
