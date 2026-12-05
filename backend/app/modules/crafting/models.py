@@ -3,7 +3,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
-    CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Uuid, func,
+    BigInteger, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Uuid, func, text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -68,6 +68,13 @@ class CraftingJob(Base):
         ),
         CheckConstraint("status <> 'completed' OR finished_at >= ready_at", name="completed_ready"),
         Index("ix_crafting_jobs_status_ready_at", "status", "ready_at", "id"),
+        CheckConstraint("auto_attempts >= 0", name="auto_attempts_nonnegative"),
+        CheckConstraint(
+            "(status = 'pending' AND next_attempt_at IS NOT NULL AND next_attempt_at >= ready_at)"
+            " OR (status IN ('completed', 'cancelled') AND next_attempt_at IS NULL AND dispatch_token IS NULL)",
+            name="dispatch_shape",
+        ),
+        Index("ix_crafting_jobs_dispatch_due", "status", "next_attempt_at", "id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
@@ -82,6 +89,10 @@ class CraftingJob(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dispatch_token: Mapped[UUID | None] = mapped_column(Uuid, nullable=True)
+    auto_attempts: Mapped[int] = mapped_column(BigInteger, nullable=False, server_default=text("0"), default=0)
+    last_auto_error: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class CraftingCommand(Base):

@@ -65,8 +65,20 @@ class JobRead(BaseModel):
     finished_at: datetime | None
     inputs: list[JobMaterial]
     outputs: list[JobMaterial]
+    # Defaults keep old v0.5 JSONB receipts readable.
+    next_attempt_at: datetime | None = None
+    auto_attempts: int = 0
+    last_auto_error: str | None = None
 
 
 class JobResult(BaseModel):
     replayed: bool = False
     job: JobRead
+
+
+class QueueRead(BaseModel):
+    pending: int
+    waiting: int
+    due: int
+    leased: int
+    retry_waiting: int

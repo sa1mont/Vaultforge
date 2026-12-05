@@ -22,6 +22,11 @@ class Settings(BaseSettings):
     postgres_host: str = "127.0.0.1"
     postgres_port: int = Field(default=5433, ge=1, le=65535)
 
+    celery_broker_url: str = "redis://127.0.0.1:6379/0"
+    crafting_scan_interval_seconds: int = Field(default=5, ge=2, le=60)
+    crafting_scan_batch_size: int = Field(default=16, ge=1, le=100)
+    crafting_dispatch_lease_seconds: int = Field(default=120, ge=90, le=600)
+
     @property
     def database_url(self) -> URL:
         return URL.create(

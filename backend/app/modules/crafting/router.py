@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.session import get_session
 from app.modules.crafting import service
 from app.modules.crafting.domain import CraftingError, JobStatus
-from app.modules.crafting.schemas import JobRead, JobResult, JobSettle, JobStart, RecipeCreate, RecipeRead
+from app.modules.crafting.schemas import JobRead, JobResult, JobSettle, JobStart, QueueRead, RecipeCreate, RecipeRead
 from app.modules.inventory.domain import InventoryError
 
 
@@ -90,3 +90,9 @@ async def cancel_job(job_id: UUID, body: JobSettle, session: SessionDependency):
         return await service.cancel_job(session, job_id, body)
     except (CraftingError, InventoryError) as error:
         raise _http_error(error) from error
+
+
+
+@router.get("/queue", response_model=QueueRead)
+async def queue_state(session: SessionDependency):
+    return await service.get_queue_state(session)

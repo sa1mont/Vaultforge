@@ -23,7 +23,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Vaultforge",
-    version="0.5.0",
+    version="0.6.0",
     description="Virtual inventory and economy engine.",
     lifespan=lifespan,
 )

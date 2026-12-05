@@ -12,7 +12,7 @@ from app.modules.crafting.domain import (
 )
 from app.modules.crafting.models import CraftingCommand, CraftingJob, Recipe, RecipeInput, RecipeOutput
 from app.modules.crafting.schemas import (
-    JobMaterial, JobRead, JobResult, JobSettle, JobStart, RecipeCreate, RecipeMaterial, RecipeRead,
+    JobMaterial, JobRead, JobResult, JobSettle, JobStart, QueueRead, RecipeCreate, RecipeMaterial, RecipeRead,
 )
 from app.modules.inventory import service as inventory
 
@@ -107,6 +107,8 @@ def _job_view(job: CraftingJob, plan: CraftPlan) -> JobRead:
         ready_at=job.ready_at, finished_at=job.finished_at,
         inputs=[JobMaterial.model_validate(line) for line in plan.inputs],
         outputs=[JobMaterial.model_validate(line) for line in plan.outputs],
+        next_attempt_at=job.next_attempt_at, auto_attempts=job.auto_attempts,
+        last_auto_error=job.last_auto_error,
     )
 
 
@@ -162,12 +164,14 @@ async def start_job(session: AsyncSession, body: JobStart) -> JobResult:
             session, source, {line.item_template_id: line.quantity for line in plan.inputs},
         )
         started_at = await _clock(session)
+        ready_at = calculate_ready_at(started_at, plan.duration_seconds)
         job = CraftingJob(
             id=uuid4(), player_id=source.player_id, recipe_id=recipe.id,
             source_inventory_id=source.id, output_inventory_id=output.id, settled_inventory_id=None,
             batch_size=body.batch_size, duration_seconds=plan.duration_seconds,
             status="pending", started_at=started_at,
-            ready_at=calculate_ready_at(started_at, plan.duration_seconds), finished_at=None,
+            ready_at=ready_at, finished_at=None,
+            next_attempt_at=ready_at, dispatch_token=None, auto_attempts=0, last_auto_error=None,
         )
         session.add(job)
         await session.flush()
@@ -186,6 +190,7 @@ async def _lock_job(session: AsyncSession, job_id: UUID) -> CraftingJob:
 
 async def settle_job(
     session: AsyncSession, job_id: UUID, body: JobSettle, action: Literal["complete", "cancel"],
+    *, dispatch_token: UUID | None = None,
 ) -> JobResult:
     async with session.begin():
         data = body.model_dump(mode="json", exclude={"idempotency_key"})
@@ -196,6 +201,8 @@ async def settle_job(
 
         # Every finalization locks the job before the destination inventory.
         job = await _lock_job(session, job_id)
+        if dispatch_token is not None and job.dispatch_token != dispatch_token:
+            raise CraftingError("stale_dispatch", "Dispatch lease has been superseded")
         now = await _clock(session)
         check_settlement(job.status, action, job.ready_at, now)
         target_id = body.inventory_id or (
@@ -211,19 +218,25 @@ async def settle_job(
         for line in lines:
             await inventory.add_items_in_transaction(session, target, line.item_template_id, line.quantity)
 
+        # Read database time before touching the constrained state fields:
+        # a query can trigger ORM autoflush (including Core queries in SQLAlchemy 2.1).
         finished_at = max(await _clock(session), now, job.started_at)
-
         job.status = "completed" if action == "complete" else "cancelled"
         job.settled_inventory_id = target.id
         job.finished_at = finished_at
-
+        job.next_attempt_at = None
+        job.dispatch_token = None
+        job.last_auto_error = None
         await session.flush()
         return await _save_result(session, command, job, plan)
 
 
-async def complete_job(session: AsyncSession, job_id: UUID, body: JobSettle) -> JobResult:
-    """Future workers call this with a fresh session and stable idempotency key."""
-    return await settle_job(session, job_id, body, "complete")
+async def complete_job(
+    session: AsyncSession, job_id: UUID, body: JobSettle,
+    *, dispatch_token: UUID | None = None,
+) -> JobResult:
+    """API or worker: both use the same atomic completion path."""
+    return await settle_job(session, job_id, body, "complete", dispatch_token=dispatch_token)
 
 
 async def cancel_job(session: AsyncSession, job_id: UUID, body: JobSettle) -> JobResult:
@@ -259,3 +272,18 @@ async def list_jobs(
     )).all())
     views = await _load_recipes(session, recipes)
     return [_job_view(job, _job_plan(views[job.recipe_id], job.batch_size)) for job in jobs]
+
+
+
+async def get_queue_state(session: AsyncSession) -> QueueRead:
+    now = func.statement_timestamp()
+    ready = CraftingJob.ready_at <= now
+    statement = select(
+        func.count().label("pending"),
+        func.count().filter(CraftingJob.ready_at > now).label("waiting"),
+        func.count().filter(ready, CraftingJob.next_attempt_at <= now).label("due"),
+        func.count().filter(ready, CraftingJob.next_attempt_at > now, CraftingJob.dispatch_token.is_not(None)).label("leased"),
+        func.count().filter(ready, CraftingJob.next_attempt_at > now, CraftingJob.dispatch_token.is_(None)).label("retry_waiting"),
+    ).select_from(CraftingJob).where(CraftingJob.status == "pending")
+    row = (await session.execute(statement)).mappings().one()
+    return QueueRead(**row)
