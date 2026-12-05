@@ -1,1 +1,180 @@
-# Vaultforge
+# Vaultforge — Inventory & Economy Engine
+
+**v0.1.0 Foundation** — первый этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
+
+На этом этапе реализованы инфраструктура, четыре таблицы PostgreSQL, первая миграция, health checks и атомарное создание игрока с инвентарём. Торговля, кошельки, выдача и перемещение предметов, фоновые задачи и frontend пока не реализованы.
+
+## Стек
+
+- Python 3.12
+- FastAPI, Pydantic Settings
+- PostgreSQL 17, SQLAlchemy 2.0 (asyncpg), Alembic
+- Docker Compose
+- pytest, pytest-asyncio
+
+## Быстрый старт (Windows, PowerShell)
+
+Установите и запустите Docker Desktop либо другую среду Docker Engine + Compose.
+
+В корне проекта:
+
+~~~powershell
+Copy-Item .env.example .env
+~~~
+
+Замените пример пароля PostgreSQL в .env на собственный. Если у вас уже есть другой локальный PostgreSQL на 5432, оставьте выбранный для Vaultforge внешний порт 5433. API использует внешний порт 8001. Внутри Docker PostgreSQL остаётся на 5432, а Uvicorn на 8000.
+
+~~~powershell
+docker compose up -d db
+docker compose ps
+docker compose build api
+docker compose run --rm api python -m alembic upgrade head
+docker compose up -d api
+~~~
+
+После запуска:
+
+| Адрес | Назначение |
+| --- | --- |
+| http://127.0.0.1:8001/docs | Swagger UI |
+| http://127.0.0.1:8001/health/live | Процесс API работает |
+| http://127.0.0.1:8001/health/ready | Проверка соединения с PostgreSQL |
+
+Readiness проверяет доступность БД, но не заменяет проверку миграции.
+
+~~~powershell
+docker compose run --rm api python -m alembic current
+docker compose run --rm api python -m alembic check
+~~~
+
+`current` должен показать `0001_foundation (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
+
+Не запускайте auto-create таблиц и не генерируйте повторно первую миграцию. Для изменений схемы создавайте новые миграции.
+
+## Первый вертикальный сценарий
+
+### Создание игрока
+
+POST /api/v1/players
+
+~~~json
+{
+  "username": "artemiy_01"
+}
+~~~
+
+Ответ 201 содержит UUID игрока, его имя, дату создания и идентификатор автоматически созданного инвентаря:
+
+~~~json
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "username": "artemiy_01",
+  "created_at": "2026-12-05T12:00:00Z",
+  "inventory": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "kind": "bag",
+    "capacity": 20
+  }
+}
+~~~
+
+UUID и время в примере демонстрационные. Техническое имя игрока ограничено 3–32 символами: строчные латинские буквы, цифры и подчёркивание.
+
+Повторный запрос с тем же username должен вернуть HTTP 409, а не создать второго игрока или второй инвентарь.
+
+GET /api/v1/players/{player_id} возвращает созданный профиль. Несуществующий UUID — HTTP 404.
+
+### Проверка PostgreSQL
+
+~~~powershell
+docker compose exec db psql -U vaultforge -d vaultforge -c "\dt"
+docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i.kind, i.capacity FROM players p JOIN inventories i ON i.player_id=p.id;"
+~~~
+
+Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks и alembic_version.
+
+## Автоматические тесты
+
+Образ API на этом этапе является development-образом и включает тестовые зависимости.
+
+Быстрые тесты без записи в БД:
+
+~~~powershell
+docker compose run --rm api python -m pytest -m "not integration" -v
+~~~
+
+Интеграционные тесты запускаются только на **отдельной тестовой БД**. При первом запуске один раз создайте её:
+
+~~~powershell
+docker compose exec db createdb -U vaultforge vaultforge_test
+~~~
+
+Если база уже существует, повторно создавать её не требуется. Примените миграции к тестовой БД:
+
+~~~powershell
+docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m alembic upgrade head
+docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m pytest -m integration -v
+~~~
+
+Один тест использует внешнюю транзакцию и SAVEPOINT для отката тестовых данных, другой проверяет конкурентное создание одинакового username двумя независимыми сессиями и очищает только собственные синтетические записи. Оба пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
+
+## Локальная разработка без контейнера API
+
+Если предпочитаете VS Code и venv на компьютере, оставьте контейнер БД:
+
+~~~powershell
+docker compose up -d db
+cd backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+python -m alembic upgrade head
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8001 --reload
+~~~
+
+Перед этим остановите контейнер api, если он занимает порт 8001:
+
+~~~powershell
+docker compose stop api
+~~~
+
+Приложение читает .env из корня проекта. В Docker настройки подключения передаются переменными окружения с внутренним адресом db:5432.
+
+После изменения кода при контейнерном запуске используйте `docker compose up -d --build api`.
+
+## Остановка
+
+~~~powershell
+docker compose stop
+~~~
+
+Не используйте docker compose down -v для обычной остановки: он удаляет именованный том с данными PostgreSQL.
+
+## Архитектура
+
+Подробнее: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+~~~text
+backend/
+├── app/
+│   ├── api/health.py
+│   ├── core/config.py
+│   ├── db/base.py
+│   ├── db/session.py
+│   ├── db/models.py
+│   ├── modules/
+│   │   ├── players/
+│   │   │   ├── models.py
+│   │   │   ├── schemas.py
+│   │   │   ├── service.py
+│   │   │   └── router.py
+│   │   ├── catalog/models.py
+│   │   └── inventory/models.py
+│   └── main.py
+├── alembic/
+│   ├── env.py
+│   └── versions/0001_foundation.py
+└── tests/
+~~~
+
+Локальный MVP ещё не содержит аутентификации и контроля доступа. Не публикуйте API или PostgreSQL в интернет. Все предметы и валюты в проекте вымышленные.
