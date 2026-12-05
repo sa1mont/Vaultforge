@@ -8,6 +8,7 @@ from app.db import models  # noqa: F401 — register ORM models
 from app.modules.players.router import router as players_router
 from app.modules.catalog.router import router as catalog_router
 from app.modules.inventory.router import router as inventory_router
+from app.modules.economy.router import router as economy_router
 
 
 @asynccontextmanager
@@ -20,7 +21,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Vaultforge",
-    version="0.2.0",
+    version="0.3.0",
     description="Virtual inventory and economy engine.",
     lifespan=lifespan,
 )
@@ -30,3 +31,5 @@ app.include_router(players_router, prefix="/api/v1")
 
 app.include_router(catalog_router, prefix="/api/v1")
 app.include_router(inventory_router, prefix="/api/v1")
+
+app.include_router(economy_router, prefix="/api/v1")

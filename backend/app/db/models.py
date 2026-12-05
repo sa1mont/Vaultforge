@@ -4,4 +4,6 @@ from app.modules.players.models import Player
 from app.modules.catalog.models import ItemTemplate
 from app.modules.inventory.models import Inventory, InventoryStack
 
-__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack"]
+from app.modules.economy.models import Currency, Wallet, EconomyTransaction, LedgerEntry
+
+__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry"]
