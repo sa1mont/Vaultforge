@@ -83,3 +83,21 @@ async def get_player(session: AsyncSession, player_id: UUID) -> PlayerProfile | 
             capacity=inventory.capacity,
         ),
     )
+
+
+async def list_players(session: AsyncSession, *, limit: int = 100, offset: int = 0) -> list[PlayerProfile]:
+    statement = (
+        select(Player, Inventory)
+        .join(Inventory, Inventory.player_id == Player.id)
+        .where(Inventory.kind == "bag")
+        .order_by(Player.username, Player.id)
+        .limit(limit).offset(offset)
+    )
+    rows = (await session.execute(statement)).all()
+    return [
+        PlayerProfile(
+            id=player.id, username=player.username, created_at=player.created_at,
+            inventory=InventorySummary(id=bag.id, kind=bag.kind, capacity=bag.capacity),
+        )
+        for player, bag in rows
+    ]

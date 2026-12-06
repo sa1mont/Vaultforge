@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.modules.events.models import OutboxEvent
 from app.db.session import engine
 from app.modules.inventory.models import Inventory
-from app.modules.players.service import UsernameTaken, create_player, get_player
+from app.modules.players.service import UsernameTaken, create_player, get_player, list_players
 
 
 @pytest.mark.integration
@@ -39,6 +39,16 @@ async def test_create_player_is_atomic_and_duplicate_is_rejected():
 
                     loaded = await get_player(session, profile.id)
                     assert loaded == profile
+                    # Paginated list used by the player selector; keep the test isolated.
+                    offset = 0
+                    found = []
+                    while True:
+                        profiles = await list_players(session, limit=500, offset=offset)
+                        found.extend(p for p in profiles if p.id == profile.id)
+                        if len(profiles) < 500:
+                            break
+                        offset += 500
+                    assert found == [profile]
                     rows = await session.execute(
                         select(Inventory).where(Inventory.player_id == profile.id)
                     )

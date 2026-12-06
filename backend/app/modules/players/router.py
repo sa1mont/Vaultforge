@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
@@ -19,6 +19,15 @@ async def create_player(body: PlayerCreate, session: SessionDependency) -> Playe
         return await service.create_player(session, body.username)
     except service.UsernameTaken as error:
         raise HTTPException(status_code=409, detail="Username already exists") from error
+
+
+@router.get("", response_model=list[PlayerProfile])
+async def list_players(
+    session: SessionDependency,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    return await service.list_players(session, limit=limit, offset=offset)
 
 
 @router.get("/{player_id}", response_model=PlayerProfile)
