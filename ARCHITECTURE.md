@@ -1,4 +1,4 @@
-# Vaultforge — архитектурные решения v0.6.0
+# Vaultforge — архитектурные решения v0.7.0
 
 ## Предметная область
 
@@ -8,7 +8,7 @@ Vaultforge — виртуальная экономика. Игрок владе�
 
 На старте один backend и одна транзакционная база. Модули разделены по предметной области, а не по общим папкам для всех routers, models и services. API вызывает сервис, сервис управляет границами транзакции, модели определяют хранилище. Не вводим отдельный слой repository до появления повторяющихся запросов или потребности в абстракции доступа к данным.
 
-Планируемые модули: players, catalog, inventory, economy, marketplace, crafting, events. В v0.6.0 players, catalog, inventory, economy, marketplace и crafting имеют API и сервисы; workers содержит фоновую инфраструктуру.
+Планируемые модули: players, catalog, inventory, economy, marketplace, crafting, events. В v0.7.0 players, catalog, inventory, economy, marketplace, crafting и events имеют API и сервисы; workers содержит фоновую инфраструктуру, integrations — опциональные адаптеры.
 
 ## ADR-002. PostgreSQL — единственный источник истины
 
@@ -90,7 +90,7 @@ flowchart TD
 3. Marketplace — реализовано в v0.4.0: резервирование предмета при выставлении лота, атомарная покупка, защита от двойной покупки и повторной обработки запроса.
 4. Crafting — реализовано в v0.5.0: рецепты, пакетное производство, долговременные задания, атомарная выдача и возврат материалов. Автоматизация крафта в v0.6.0 использует Redis/Celery; PostgreSQL остаётся источником истины.
 5. Background workers — реализовано в v0.6.0: периодический поиск, durable leases, fencing tokens, backoff, восстановление без брокера.
-6. Events: transactional outbox, повторная доставка, дедупликация обработчиков и интеграция с Achievement Alert.
+6. Events — реализовано в v0.7.0: transactional outbox, повторная доставка, дедупликация обработчиков и интеграция с Achievement Alert.
 7. Vue 3 + TypeScript + Pinia, WebSocket для обновления интерфейса.
 8. Аутентификация и авторизация до публичного использования, интеграционное тестирование, CI и релиз.
 
@@ -319,7 +319,49 @@ Worker использует отдельный async engine с NullPool, соз�
 
 GET /queue показывает количество pending, waiting (не готовые), due (доступные), leased (назначенные), retry_waiting (backoff). Сумма четырёх категорий равна pending. Это данные БД, не показатель доступности брокера. Для процессов используются compose ps, redis-cli ping, celery inspect ping, логи. Redis без аутентификации только в локальной Docker-сети; перед production необходима изоляция и контроль доступа.
 
-Следующий этап: transactional outbox для событий домена. Не следует полагаться на публикацию событий напрямую после commit без механизма повторной доставки.
+В v0.7.0 принято отдельное решение о transactional outbox (ADR-012).
+
+## ADR-012. Domain events, transactional outbox и live WebSocket
+
+Миграция 0006 создаёт outbox_events: id UUID, schema_version, event_type, aggregate_type, aggregate_id UUID, player_ids JSONB, payload JSONB, occurred_at (время транзакции в БД), next_attempt_at, lease_token, attempt_count, published_at, last_error. Строки после публикации сохраняются как журнал. Отдельный частичный индекс по next_attempt_at/id поддерживает поиск pending, GIN по player_ids и индекс occurred_at/id — чтение. Нет FK к живым объектам, чтобы сохранять историю; удаление бизнес-объекта не уничтожает событие.
+
+### Запись
+
+Функция emit_event требует открытую транзакцию, валидирует конверт и добавляет ORM-объект, не выполняя commit и сетевые операции. Вызывается в сервисах игроков, инвентаря, экономики, рынка, крафта. Изменения инвентаря записываются также из внутренних транзакционных методов; сложная операция может создать несколько разных событий, например inventory.changed + economy.transaction + marketplace.purchased. Это не дубликаты. При откате исчезают все связанные записи. Повтор сохранённой идемпотентной команды проходит по ветке replay без нового события. События для данных до миграции не генерируются искусственно. Существующие API и правила транзакций остаются, включая исправленный порядок присваиваний до autoflush.
+
+### Публикация
+
+~~~mermaid
+sequenceDiagram
+    participant A as Domain service
+    participant P as PostgreSQL
+    participant W as Celery relay
+    participant R as Redis Pub/Sub
+    participant C as FastAPI WebSocket
+    A->>P: business write + outbox insert
+    A->>P: COMMIT
+    W->>P: claim due rows SKIP LOCKED, commit lease
+    W->>R: publish immutable event envelope
+    R-->>C: live notification
+    W->>P: mark published with matching token
+    C-->>C: filter + bounded dedup
+~~~
+
+Beat каждые 2 секунды ставит vaultforge.events.relay в очередь events; worker обрабатывает batch 16 по умолчанию. Сканер получает конечный lease и token под FOR UPDATE SKIP LOCKED, делает commit до I/O. Relay публикует JSON в channel vaultforge.v1.events; успешный PUBLISH (даже если 0 подписчиков) позволяет отметить published_at только при совпадении lease_token. При ошибке PUBLISH назначается backoff 5→10→20→40→80→160→300 сек. Если worker погиб, lease истечёт. Если publish прошёл, но отметка не записалась, сообщение может повториться с тем же UUID. Семантика повторяемой публикации, не exactly-once доставки. Между разными игровыми транзакциями глобальный порядок публикации не гарантируется.
+
+Relay не удерживает DB transaction во время Redis I/O. Acknowledgement и повторные попытки изменяют только поля доставки; не создают новые предметы и не запускают исходную команду. Индекс и lease не зависят от Redis. Ошибка publish не влияет на уже зафиксированную игровую транзакцию.
+
+### Подписка
+
+GET /events отдаёт последние записи, даже если ещё не опубликованы, с фильтрацией и offset; историческая пагинация используется для просмотра, не для гарантированного воспроизведения пропущенных событий. occurred_at — не глобальный commit sequence. WS /events/ws подписывается на Redis отдельно на каждое подключение в локальном MVP. После подтверждения подписки отправляет ready/resync_required=true. Повторная подписка после сбоя даёт resync_required; разрыв брокера закрывает соединение с кодом 1013. Heartbeat раз в 15 сек. Для каждого соединения bounded dedup последних 2048 UUID, тайм-аут отправки 5 сек; reconnect не сохраняет cache. Никакого durable ACK от браузера нет.
+
+Фильтр player_id по player_ids; marketplace.* передаются всем, потому что рынок глобальный. Frontend должен обновлять состояние REST-ресурсов (invalidation), а не применять кэшированные delta в неизвестном порядке. На ready/reconnect/resync_required — полная актуализация; события, пришедшие во время запроса, требуют ещё одной актуализации затронутых данных. Документировать повторную загрузку и после ошибки; поток не заменяет снапшот. При больших нагрузках перейдём к shared fan-out и более строгому delivery contract.
+
+### Achievement Alert
+
+Опциональный host-side bridge подписывается на WS, реагирует на crafting.completed и marketplace.purchased, преобразует их в POST /api/achievements/unlock с кастомным payload и X-API-Key. Никаких вызовов со стороны игровой транзакции. Уникальный id vaultforge_<event UUID>, in-memory dedup 4096; при player_id проверяются именно участники (глобальное market-событие для постороннего не создаёт alert). Achievement Alert v1.0.0 не предоставляет idempotency API, поэтому адаптер не повторяет HTTP POST после неоднозначного сбоя и не обещает гарантированную доставку. Перезапуск адаптера теряет локальный dedup; offline-события не воспроизводятся. Долговременный межсервисный delivery/inbox потребует отдельного протокола и обновления принимающей стороны.
+
+Отсутствие аутентификации — свойство текущего локального MVP. Фильтры никогда не определяют право доступа; порт API привязан к localhost, Redis не опубликован. История не очищается автоматически. Production потребует политики хранения, auth, метрик и устранения утечек через глобальные события. Downgrade 0006 уничтожает историю; остановить процессы и сделать резервную копию.
 
 ## Ограничения текущей версии
 

@@ -10,4 +10,6 @@ from app.modules.marketplace.models import MarketListing, MarketPurchase, Market
 
 from app.modules.crafting.models import Recipe, RecipeInput, RecipeOutput, CraftingJob, CraftingCommand
 
-__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand", "Recipe", "RecipeInput", "RecipeOutput", "CraftingJob", "CraftingCommand"]
+from app.modules.events.models import OutboxEvent
+
+__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand", "Recipe", "RecipeInput", "RecipeOutput", "CraftingJob", "CraftingCommand", "OutboxEvent"]

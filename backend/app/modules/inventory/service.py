@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.events.service import emit_event
+
 from app.modules.catalog.models import ItemTemplate
 from app.modules.inventory.domain import (
     InventoryError, SlotState, plan_add, plan_move, plan_remove_requirements,
@@ -149,6 +151,9 @@ async def create_warehouse(
         if inventory is None:
             raise InventoryError("warehouse_exists", "Player already has a warehouse")
 
+        emit_event(session, "inventory.created", "inventory", inventory.id, [inventory.player_id], {
+            "inventory_ids": [str(inventory.id)], "kind": inventory.kind,
+        })
         result = InventoryRead(
             **_summary(inventory).model_dump(), used_slots=0, slots=[],
         )
@@ -193,6 +198,10 @@ async def add_items_in_transaction(
             ))
 
     await session.flush()
+    emit_event(session, "inventory.changed", "inventory", inventory.id, [inventory.player_id], {
+        "operation": "add", "inventory_ids": [str(inventory.id)],
+        "item_template_id": str(item_template_id), "quantity": quantity,
+    })
 
 
 async def remove_items_in_transaction(
@@ -221,6 +230,10 @@ async def remove_items_in_transaction(
         stack.quantity -= quantity
 
     await session.flush()
+    emit_event(session, "inventory.changed", "inventory", inventory.id, [inventory.player_id], {
+        "operation": "remove", "inventory_ids": [str(inventory.id)],
+        "item_template_id": str(item_id), "quantity": quantity,
+    })
     return item_id
 
 
@@ -250,6 +263,10 @@ async def remove_requirements_in_transaction(
         else:
             stack.quantity -= allocation.quantity
     await session.flush()
+    emit_event(session, "inventory.changed", "inventory", inventory.id, [inventory.player_id], {
+        "operation": "reserve_materials", "inventory_ids": [str(inventory.id)],
+        "materials": [{"item_template_id": str(key), "quantity": quantity} for key, quantity in requirements.items()],
+    })
 
 
 async def add_items(
@@ -330,6 +347,10 @@ async def move_items(
             source.quantity = movement.source_remaining
 
         await session.flush()
+        emit_event(session, "inventory.changed", "inventory", source_inventory.id, [source_inventory.player_id], {
+            "operation": "move", "inventory_ids": sorted({str(source_inventory_id), str(target_inventory_id)}),
+            "item_template_id": str(item.id), "quantity": quantity,
+        })
         source_view = await get_inventory(session, source_inventory_id)
         target_view = (
             source_view if source_inventory_id == target_inventory_id

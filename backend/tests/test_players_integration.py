@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import engine
 from app.modules.inventory.models import Inventory
 from app.modules.players.service import UsernameTaken, create_player, get_player
@@ -91,6 +92,8 @@ async def test_concurrent_registration_only_one_wins():
             # Delete only the unique synthetic records created by this test.
             async with SessionLocal.begin() as session:
                 player_ids = select(Player.id).where(Player.username == username)
+                for event_player_id in (await session.scalars(player_ids)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 await session.execute(
                     delete(Inventory).where(Inventory.player_id.in_(player_ids))
                 )

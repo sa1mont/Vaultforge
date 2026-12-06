@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import SessionLocal, engine
 from app.modules.catalog.models import ItemTemplate
 from app.modules.catalog.schemas import ItemTemplateCreate
@@ -119,6 +120,17 @@ async def test_marketplace_lifecycle_and_rollback():
                     assert (await service.get_listing(session, listing_id)).remaining_quantity == 5
                     assert (await get_wallet(session, bw.id)).balance == 20
                     assert await session.get(MarketCommand, failed.idempotency_key) is None
+                    # Successful purchase only; its replay and rolled-back purchase add no event.
+                    events = (await session.scalars(select(OutboxEvent).where(
+                        OutboxEvent.aggregate_id == listing_id,
+                        OutboxEvent.event_type == "marketplace.purchased",
+                    ))).all()
+                    assert len(events) == 1 and events[0].payload["purchase_id"] == str(sold.purchase.id)
+                    additions = (await session.scalars(select(OutboxEvent).where(
+                        OutboxEvent.aggregate_id == buyer.inventory.id,
+                        OutboxEvent.event_type == "inventory.changed",
+                    ))).all()
+                    assert len(additions) == 1 and additions[0].payload["quantity"] == 3
                     await session.rollback()
 
                     cancel = CancelRequest(
@@ -204,6 +216,8 @@ async def test_competing_buyers_and_concurrent_retry():
         try:
             async with SessionLocal.begin() as session:
                 players_query = select(Player.id).where(Player.username.in_(usernames))
+                for event_player_id in (await session.scalars(players_query)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 inventories_query = select(Inventory.id).where(Inventory.player_id.in_(players_query))
                 listings_query = select(MarketListing.id).where(MarketListing.seller_player_id.in_(players_query))
                 await session.execute(delete(MarketCommand).where(MarketCommand.idempotency_key.in_(command_keys)))

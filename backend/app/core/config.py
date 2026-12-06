@@ -27,6 +27,11 @@ class Settings(BaseSettings):
     crafting_scan_batch_size: int = Field(default=16, ge=1, le=100)
     crafting_dispatch_lease_seconds: int = Field(default=120, ge=90, le=600)
 
+    events_redis_url: str = "redis://127.0.0.1:6379/0"
+    events_relay_interval_seconds: int = Field(default=2, ge=2, le=60)
+    events_relay_batch_size: int = Field(default=16, ge=1, le=50)
+    events_relay_lease_seconds: int = Field(default=120, ge=90, le=600)
+
     @property
     def database_url(self) -> URL:
         return URL.create(

@@ -7,7 +7,7 @@ settings = get_settings()
 celery_app = Celery(
     "vaultforge",
     broker=settings.celery_broker_url,
-    include=["app.workers.tasks"],
+    include=["app.workers.tasks", "app.workers.events_tasks"],
 )
 
 celery_app.conf.update(
@@ -21,6 +21,7 @@ celery_app.conf.update(
     task_routes={
         "vaultforge.crafting.scan_due": {"queue": "crafting-scan"},
         "vaultforge.crafting.complete": {"queue": "crafting"},
+        "vaultforge.events.relay": {"queue": "events"},
     },
     task_acks_late=True,
     task_reject_on_worker_lost=True,
@@ -43,6 +44,11 @@ celery_app.conf.update(
         "interval_max": 1,
     },
     beat_schedule={
+        "relay-domain-events": {
+            "task": "vaultforge.events.relay",
+            "schedule": float(settings.events_relay_interval_seconds),
+            "options": {"queue": "events", "expires": settings.events_relay_interval_seconds * 2},
+        },
         "scan-due-crafting": {
             "task": "vaultforge.crafting.scan_due",
             "schedule": float(settings.crafting_scan_interval_seconds),

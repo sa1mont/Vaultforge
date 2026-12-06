@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.events.service import emit_event
+
 from app.modules.inventory.models import Inventory
 from app.modules.players.models import Player
 from app.modules.players.schemas import InventorySummary, PlayerProfile
@@ -40,6 +42,9 @@ async def create_player(session: AsyncSession, username: str) -> PlayerProfile:
         session.add(inventory)
         await session.flush()
 
+        emit_event(session, "player.created", "player", player.id, [player.id], {
+            "inventory_id": str(inventory.id), "username": player.username,
+        })
         profile = PlayerProfile(
             id=player.id,
             username=player.username,

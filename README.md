@@ -1,8 +1,8 @@
 # Vaultforge — Inventory & Economy Engine
 
-**v0.6.0 Redis & Background Workers** — шестой этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
+**v0.7.0 Event System & WebSocket** — седьмой этап разработки виртуальной многопользовательской экономики. Цель проекта — построить надёжный backend с инвентарями, рынком, кошельками, крафтом и событиями, а не просто набор CRUD-эндпоинтов.
 
-Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Рынок поддерживает резервирование предметов, частичные покупки, отмену лотов, атомарные платежи и повтор безопасных запросов. Crafting Engine поддерживает неизменяемые рецепты, пакетное производство, резервирование ингредиентов, завершение и отмену заданий. Celery worker автоматически завершает крафт; Beat инициирует сканирование; Redis передаёт сообщения. Frontend пока не реализован.
+Реализованы инфраструктура, PostgreSQL, миграции, health checks, атомарное создание игрока, каталог предметов, операции со стопками, виртуальные валюты, кошельки, переводы и журнал с идемпотентностью. Рынок поддерживает резервирование предметов, частичные покупки, отмену лотов, атомарные платежи и повтор безопасных запросов. Crafting Engine поддерживает неизменяемые рецепты, пакетное производство, резервирование ингредиентов, завершение и отмену заданий. Celery worker автоматически завершает крафт; Beat инициирует сканирование; Redis передаёт сообщения. Domain Events сохраняются атомарно в transactional outbox, публикуются через Redis и передаются клиентам по WebSocket. Frontend пока не реализован.
 
 ## Стек
 
@@ -48,7 +48,7 @@ docker compose run --rm api python -m alembic current
 docker compose run --rm api python -m alembic check
 ~~~
 
-`current` должен показать `0005_background_workers (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
+`current` должен показать `0006_domain_events (head)`. При соответствии моделей и схемы `check` не должен обнаруживать новых операций миграции.
 
 Не запускайте auto-create таблиц и не генерируйте повторно первую миграцию. Для изменений схемы создавайте новые миграции.
 
@@ -92,7 +92,7 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "\dt"
 docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i.kind, i.capacity FROM players p JOIN inventories i ON i.player_id=p.id;"
 ~~~
 
-Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries, market_listings, market_purchases, market_commands, recipes, recipe_inputs, recipe_outputs, crafting_jobs, crafting_commands и alembic_version.
+Ожидаемые таблицы: players, item_templates, inventories, inventory_stacks, currencies, wallets, economy_transactions, ledger_entries, market_listings, market_purchases, market_commands, recipes, recipe_inputs, recipe_outputs, crafting_jobs, crafting_commands, outbox_events и alembic_version.
 
 ## Catalog & Inventory API
 
@@ -109,8 +109,6 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 | POST | /api/v1/inventories/{inventory_id}/add | Добавить предметы атомарно |
 | POST | /api/v1/inventories/{inventory_id}/remove | Удалить количество из одного слота |
 | POST | /api/v1/inventories/{inventory_id}/move | Переместить или разделить/объединить стопку |
-
-Документация и JSON-примеры для проверки: [UPDATE-v0.2.0.md](UPDATE-v0.2.0.md).
 
 Для Inventory Engine в v0.2.0 использована стартовая схема v0.1.0; в v0.3.0 добавлена отдельная миграция экономики. Все изменения слотов проходят через Inventory Service, который блокирует родительские инвентари в стабильном порядке.
 
@@ -133,8 +131,6 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 
 Вызовы изменения баланса обязаны передавать idempotency_key (UUID). Повтор успешной операции с тем же ключом и параметрами возвращает HTTP 200 и replayed=true, первая операция возвращает HTTP 201 и replayed=false. Использование ключа с другой суммой либо другими кошельками возвращает 409.
 
-Подробнее о миграции и сценариях: [UPDATE-v0.3.0.md](UPDATE-v0.3.0.md).
-
 ## Marketplace API
 
 Префикс /api/v1/marketplace:
@@ -151,8 +147,6 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 При размещении предметы удаляются из исходной стопки и резервируются в лоте. При покупке предметы поступают покупателю, виртуальная валюта переводится продавцу, а остаток лота обновляется в общей транзакции. При отмене оставшиеся предметы возвращаются в выбранный инвентарь продавца; если места недостаточно, вся отмена откатывается.
 
 Команды list/buy/cancel требуют UUID idempotency_key, общий для всех трёх типов рыночных команд. Повтор возвращает исходную квитанцию с replayed=true; для актуального состояния используется GET /listings/{listing_id}. Повтор той же команды с изменёнными параметрами возвращает 409.
-
-Сценарии, команды миграции и проверки: [UPDATE-v0.4.0.md](UPDATE-v0.4.0.md).
 
 ## Crafting API
 
@@ -174,7 +168,7 @@ docker compose exec db psql -U vaultforge -d vaultforge -c "SELECT p.username, i
 
 Рецепт нельзя изменять или удалять через API — для новой версии создаётся новый код. Размер пакета 1–100, время задания до 24 часов, количество каждого вида материала в пакете до 1 000 000. Крафт использует обычные UUID-ключи идемпотентности для start/complete/cancel. Снимки успешных ответов сохраняются независимо от последующих изменений состояния. Команды завершения/отмены возвращают 200, новая команда старта — 201, повтор старта — 200.
 
-В этой версии worker автоматически завершает готовые задания. Ручной REST-вызов остаётся доступен. Подробный сценарий исходной ручной версии: [UPDATE-v0.5.0.md](UPDATE-v0.5.0.md). Для ручного прохождения остановите worker и beat.
+В этой версии worker автоматически завершает готовые задания. Ручной REST-вызов остаётся доступен. Для ручного прохождения остановите worker и beat.
 
 ## Background Workers
 
@@ -193,7 +187,21 @@ docker compose logs -f worker beat
 
 Не запускайте несколько экземпляров Beat; сканеры и worker могут работать параллельно.
 
-Подробнее об обновлении, остановке процессов, миграциях и проверке восстановления: [UPDATE-v0.6.0.md](UPDATE-v0.6.0.md).
+## Domain Events / WebSocket
+
+Новый префикс /api/v1/events:
+
+| Метод | Путь | Назначение |
+| --- | --- | --- |
+| GET | /api/v1/events | История (player_id, event_type, limit, offset) |
+| GET | /api/v1/events/queue | Состояние очереди outbox |
+| WS | /api/v1/events/ws | Поток live-событий (необязательный player_id) |
+
+Все новые доменные события имеют UUID id, schema_version=1, event_type, aggregate_type/id, player_ids, payload и occurred_at. Запись outbox атомарна с игровой операцией; replay идемпотентной команды не записывает повторное событие. Relay в Celery раз в 2 секунды назначает небольшую партию записей через SKIP LOCKED и finite lease, публикует JSON в Redis Pub/Sub и после успешного PUBLISH помечает запись опубликованной. Повторная публикация может доставить тот же id; подписчики должны быть идемпотентны.
+
+WebSocket отправляет ready/resync_required, event и heartbeat. Подписка по player_id фильтрует личные события, но изменения рынка общие для всех. Фильтр не является авторизацией. Поток live-only: на ready/reconnect/resync_required загрузите актуальное состояние из REST API; не используйте поток как журнал, гарантирующий полный порядок. GET /events хранит историю и включает ожидающие публикации записи, но offset не является курсором доставки.
+
+Существует опциональный адаптер Achievement Alert: `python -m app.integrations.achievement_bridge` (запуск с хоста из backend, venv и ACHIEVEMENT_API_KEY). Он переводит crafting.completed и marketplace.purchased в пользовательские достижения. Не требует изменения Achievement Alert. Доставка адаптера best-effort, не гарантирована офлайн и не повторяется после неоднозначного HTTP-ответа. Встроенная база Vaultforge не зависит от адаптера.
 
 ## Автоматические тесты
 
@@ -218,7 +226,7 @@ docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m alembic upg
 docker compose run --rm -e POSTGRES_DB=vaultforge_test api python -m pytest -m integration -v
 ~~~
 
-Тесты игроков, инвентаря, экономики, рынка, крафта и worker проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал, защиту от повторных запросов, резервирование и частичную продажу, откат неудачного платежа конкурентные покупки, атомарное резервирование нескольких материалов, срок готовности, откат при нехватке места, гонку завершения и отмены, повторное назначение просроченных lease, fencing-токены и backoff. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
+Тесты игроков, инвентаря, экономики, рынка, крафта и worker проверяют атомарность, конфликт имён, распределение стопок, транзакционные переводы, журнал, защиту от повторных запросов, резервирование и частичную продажу, откат неудачного платежа конкурентные покупки, атомарное резервирование нескольких материалов, срок готовности, откат при нехватке места, гонку завершения и отмены, повторное назначение просроченных lease, fencing-токены и backoff, атомарность outbox и повтор публикации. Они используют транзакции с откатом или очищают только собственные синтетические записи. Интеграционные тесты пропускаются, если имя БД не заканчивается на _test. Это не замена выделенной тестовой инфраструктуре: всегда используйте именно vaultforge_test.
 
 ## Локальная разработка без контейнера API
 
@@ -274,8 +282,10 @@ backend/
 │   │   ├── inventory/  # models, schemas, domain, service, router
 │   │   ├── economy/  # models, schemas, domain, service, router
 │   │   ├── marketplace/  # models, schemas, domain, service, router
-│   │   └── crafting/  # models, schemas, domain, service, router
-│   ├── workers/  # celery_app, tasks, dispatch, runtime, domain
+│   │   ├── crafting/  # models, schemas, domain, service, router
+│   │   └── events/  # domain, model, service, relay, websocket, router
+│   ├── workers/  # celery_app, tasks, events_tasks, dispatch, runtime, domain
+│   ├── integrations/  # optional Achievement Alert bridge
 │   └── main.py
 ├── alembic/
 │   ├── env.py
@@ -284,7 +294,8 @@ backend/
 │       ├── 0002_economy.py
 │       ├── 0003_marketplace.py
 │       ├── 0004_crafting.py
-│       └── 0005_background_workers.py
+│       ├── 0005_background_workers.py
+│       └── 0006_domain_events.py
 └── tests/
 ~~~
 

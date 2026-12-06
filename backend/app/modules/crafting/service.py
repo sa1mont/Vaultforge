@@ -6,6 +6,8 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.events.service import emit_event
+
 from app.modules.catalog.models import ItemTemplate
 from app.modules.crafting.domain import (
     CraftPlan, CraftingError, Material, calculate_ready_at, check_settlement, plan_craft,
@@ -137,6 +139,14 @@ async def _reserve_command(
 
 async def _save_result(session: AsyncSession, command: CraftingCommand, job: CraftingJob, plan: CraftPlan) -> JobResult:
     result = JobResult(job=_job_view(job, plan))
+    event_type = {"pending": "crafting.started", "completed": "crafting.completed", "cancelled": "crafting.cancelled"}[job.status]
+    emit_event(session, event_type, "crafting_job", job.id, [job.player_id], {
+        "recipe_id": str(job.recipe_id), "batch_size": job.batch_size,
+        "status": job.status, "source_inventory_id": str(job.source_inventory_id),
+        "output_inventory_id": str(job.output_inventory_id),
+        "settled_inventory_id": str(job.settled_inventory_id) if job.settled_inventory_id else None,
+        "outputs": [line.model_dump(mode="json") for line in result.job.outputs],
+    })
     command.response_data = result.model_dump(mode="json")
     await session.flush()
     return result

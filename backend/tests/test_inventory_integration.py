@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import SessionLocal, engine
 from app.modules.catalog.models import ItemTemplate
 from app.modules.catalog.schemas import ItemTemplateCreate
@@ -133,6 +134,8 @@ async def test_concurrent_additions_to_single_slot():
             # Only remove synthetic data created specifically for this test.
             async with SessionLocal.begin() as session:
                 players = select(Player.id).where(Player.username == username)
+                for event_player_id in (await session.scalars(players)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 inventories = select(Inventory.id).where(Inventory.player_id.in_(players))
                 await session.execute(delete(InventoryStack).where(
                     InventoryStack.inventory_id.in_(inventories)

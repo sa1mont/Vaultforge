@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import SessionLocal, engine
 from app.modules.economy.domain import EconomyError, OperationCommand
 from app.modules.economy.models import Currency, EconomyTransaction, LedgerEntry, Wallet
@@ -177,6 +178,8 @@ async def test_concurrent_retries_and_competing_transfers():
                 await session.execute(delete(EconomyTransaction).where(EconomyTransaction.currency_code == code))
                 await session.execute(delete(Wallet).where(Wallet.currency_code == code))
                 players = select(Player.id).where(Player.username.in_(usernames))
+                for event_player_id in (await session.scalars(players)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 await session.execute(delete(Inventory).where(Inventory.player_id.in_(players)))
                 await session.execute(delete(Player).where(Player.username.in_(usernames)))
                 await session.execute(delete(Currency).where(Currency.code == code))

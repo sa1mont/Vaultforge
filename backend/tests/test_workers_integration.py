@@ -7,6 +7,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import SessionLocal, engine
 from app.modules.catalog.models import ItemTemplate
 from app.modules.catalog.schemas import ItemTemplateCreate
@@ -188,6 +189,8 @@ async def test_two_scanners_claim_once_and_manual_cancel_fences_worker():
         try:
             async with SessionLocal.begin() as session:
                 players = select(Player.id).where(Player.username == f"worker_{suffix}")
+                for event_player_id in (await session.scalars(players)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 inventories = select(Inventory.id).where(Inventory.player_id.in_(players))
                 recipes = select(Recipe.id).where(Recipe.code == f"worker_recipe_{suffix}")
                 await session.execute(delete(CraftingCommand).where(CraftingCommand.idempotency_key.in_(keys)))

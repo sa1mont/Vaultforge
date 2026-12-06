@@ -4,6 +4,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.events.service import emit_event
+
 from app.modules.economy.domain import (
     EconomyError, OperationCommand, matches_operation, plan_balances, validate_command,
 )
@@ -60,6 +62,9 @@ async def create_wallet(session: AsyncSession, body: WalletCreate) -> WalletRead
         wallet = (await session.execute(statement)).scalar_one_or_none()
         if wallet is None:
             raise EconomyError("wallet_exists", "Wallet for this currency already exists")
+        emit_event(session, "economy.wallet_created", "wallet", wallet.id, [wallet.player_id], {
+            "wallet_ids": [str(wallet.id)], "currency_code": wallet.currency_code,
+        })
         result = WalletRead.model_validate(wallet)
     return result
 
@@ -252,6 +257,12 @@ async def execute_operation_in_transaction(
         replayed=False, transaction=await _receipt(session, transaction),
     )
 
+    emit_event(session, "economy.transaction", "transaction", result.transaction.id,
+               [wallet.player_id for wallet in wallets.values()], {
+                   "wallet_ids": [str(entry.wallet_id) for entry in result.transaction.entries],
+                   "kind": result.transaction.kind, "currency_code": result.transaction.currency_code,
+                   "amount": result.transaction.amount,
+               })
     return result
 
 

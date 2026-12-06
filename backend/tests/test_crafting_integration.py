@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.modules.events.models import OutboxEvent
 from app.db.session import SessionLocal, engine
 from app.modules.catalog.models import ItemTemplate
 from app.modules.catalog.schemas import ItemTemplateCreate
@@ -102,6 +103,10 @@ async def test_reservations_replay_cancel_and_no_materials():
                     assert caught.value.code == "job_inactive"
                     assert await quantities(session, bag, templates) == [10, 3, 0, 0]
                     assert (await service.get_job(session, created.job.id)).status == "cancelled"
+                    event_types = (await session.scalars(select(OutboxEvent.event_type).where(
+                        OutboxEvent.aggregate_id == created.job.id,
+                    ))).all()
+                    assert sorted(event_types) == ["crafting.cancelled", "crafting.started"]
             finally:
                 if outer.is_active:
                     await outer.rollback()
@@ -214,6 +219,8 @@ async def test_concurrent_completion_vs_cancel_and_replay():
         try:
             async with SessionLocal.begin() as session:
                 players = select(Player.id).where(Player.username == f"craft_{suffix}")
+                for event_player_id in (await session.scalars(players)).all():
+                    await session.execute(delete(OutboxEvent).where(OutboxEvent.player_ids.contains([str(event_player_id)])))
                 inventories = select(Inventory.id).where(Inventory.player_id.in_(players))
                 recipes = select(Recipe.id).where(Recipe.code == f"smelt_{suffix}")
                 await session.execute(delete(CraftingCommand).where(CraftingCommand.idempotency_key.in_(keys)))

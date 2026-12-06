@@ -6,6 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.modules.events.service import emit_event
+
 from app.modules.economy import service as economy
 from app.modules.economy.domain import OperationCommand
 from app.modules.inventory import service as inventory
@@ -122,6 +124,7 @@ async def create_listing(session: AsyncSession, body: ListingCreate) -> ListingR
         await session.refresh(listing, ["created_at"])
 
         result = ListingResult(listing=ListingRead.model_validate(listing))
+        emit_event(session, "marketplace.listed", "listing", listing.id, [listing.seller_player_id], {"listing_id": str(listing.id), "item_template_id": str(listing.item_template_id), "quantity": listing.initial_quantity})
         await _save_result(session, command, result)
 
     return result
@@ -205,6 +208,7 @@ async def buy_listing(
             listing=ListingRead.model_validate(listing),
             transaction=payment.transaction,
         )
+        emit_event(session, "marketplace.purchased", "listing", listing.id, [listing.seller_player_id, buyer_wallet.player_id], {"listing_id": str(listing.id), "purchase_id": str(purchase.id), "item_template_id": str(listing.item_template_id), "quantity": purchase.quantity, "total_price": purchase.total_price, "currency_code": listing.currency_code, "remaining_quantity": listing.remaining_quantity, "buyer_player_id": str(buyer_wallet.player_id), "seller_player_id": str(listing.seller_player_id)})
         await _save_result(session, command, result)
 
     return result
@@ -239,6 +243,7 @@ async def cancel_listing(
         await session.flush()
 
         result = ListingResult(listing=ListingRead.model_validate(listing))
+        emit_event(session, "marketplace.cancelled", "listing", listing.id, [listing.seller_player_id], {"listing_id": str(listing.id), "returned_quantity": quantity, "item_template_id": str(listing.item_template_id)})
         await _save_result(session, command, result)
 
     return result
