@@ -187,7 +187,6 @@ docker compose logs -f worker beat
 
 Не запускайте несколько экземпляров Beat; сканеры и worker могут работать параллельно.
 
-<<<<<<< HEAD
 ## Domain Events / WebSocket
 
 Новый префикс /api/v1/events:
@@ -204,8 +203,6 @@ WebSocket отправляет ready/resync_required, event и heartbeat. Под
 
 Существует опциональный адаптер Achievement Alert: `python -m app.integrations.achievement_bridge` (запуск с хоста из backend, venv и ACHIEVEMENT_API_KEY). Он переводит crafting.completed и marketplace.purchased в пользовательские достижения. Не требует изменения Achievement Alert. Доставка адаптера best-effort, не гарантирована офлайн и не повторяется после неоднозначного HTTP-ответа. Встроенная база Vaultforge не зависит от адаптера.
 
-=======
->>>>>>> ca10dc64ccf0425e78e0eab5d3055568ed4ae11e
 ## Автоматические тесты
 
 Образ API на этом этапе является development-образом и включает тестовые зависимости.
