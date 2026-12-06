@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
+from app.modules.auth.dependencies import (Actor, Admin, player_scope, inventory_owner, wallet_owner, listing_owner, job_owner, transaction_owner, purchase_owner)
 from app.modules.inventory import service
 from app.modules.inventory.domain import InventoryError
 from app.modules.inventory.schemas import (
@@ -30,7 +31,8 @@ def _http_error(error: InventoryError) -> HTTPException:
 
 
 @router.post("", response_model=InventoryRead, status_code=status.HTTP_201_CREATED)
-async def create_warehouse(body: WarehouseCreate, session: SessionDependency):
+async def create_warehouse(body: WarehouseCreate, actor: Actor, session: SessionDependency):
+    player_scope(actor, body.player_id)
     try:
         return await service.create_warehouse(session, body)
     except InventoryError as error:
@@ -38,7 +40,8 @@ async def create_warehouse(body: WarehouseCreate, session: SessionDependency):
 
 
 @router.get("", response_model=list[InventorySummary])
-async def list_inventories(player_id: UUID, session: SessionDependency):
+async def list_inventories(player_id: UUID, actor: Actor, session: SessionDependency):
+    player_scope(actor, player_id)
     try:
         return await service.list_inventories(session, player_id)
     except InventoryError as error:
@@ -46,7 +49,8 @@ async def list_inventories(player_id: UUID, session: SessionDependency):
 
 
 @router.get("/{inventory_id}", response_model=InventoryRead)
-async def get_inventory(inventory_id: UUID, session: SessionDependency):
+async def get_inventory(inventory_id: UUID, actor: Actor, session: SessionDependency):
+    await inventory_owner(actor, inventory_id)
     try:
         return await service.get_inventory(session, inventory_id)
     except InventoryError as error:
@@ -55,7 +59,7 @@ async def get_inventory(inventory_id: UUID, session: SessionDependency):
 
 @router.post("/{inventory_id}/add", response_model=InventoryRead)
 async def add_items(
-    inventory_id: UUID, body: AddItemsRequest, session: SessionDependency,
+    inventory_id: UUID, body: AddItemsRequest, actor: Admin, session: SessionDependency,
 ):
     try:
         return await service.add_items(
@@ -67,8 +71,9 @@ async def add_items(
 
 @router.post("/{inventory_id}/remove", response_model=InventoryRead)
 async def remove_items(
-    inventory_id: UUID, body: RemoveItemsRequest, session: SessionDependency,
+    inventory_id: UUID, body: RemoveItemsRequest, actor: Actor, session: SessionDependency,
 ):
+    await inventory_owner(actor, inventory_id)
     try:
         return await service.remove_items(
             session, inventory_id, body.slot_index, body.quantity,
@@ -79,8 +84,10 @@ async def remove_items(
 
 @router.post("/{inventory_id}/move", response_model=MoveItemsResult)
 async def move_items(
-    inventory_id: UUID, body: MoveItemsRequest, session: SessionDependency,
+    inventory_id: UUID, body: MoveItemsRequest, actor: Actor, session: SessionDependency,
 ):
+    await inventory_owner(actor, inventory_id)
+    await inventory_owner(actor, body.target_inventory_id)
     try:
         return await service.move_items(
             session, inventory_id, body.source_slot,

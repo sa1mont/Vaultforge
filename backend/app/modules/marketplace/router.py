@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
+from app.modules.auth.dependencies import (Actor, Admin, player_scope, inventory_owner, wallet_owner, listing_owner, job_owner, transaction_owner, purchase_owner)
 from app.modules.economy.domain import EconomyError
 from app.modules.inventory.domain import InventoryError
 from app.modules.marketplace import service
@@ -42,7 +43,9 @@ def _http_error(error: MarketError | InventoryError | EconomyError) -> HTTPExcep
     "/listings", response_model=ListingResult, status_code=status.HTTP_201_CREATED,
     responses={200: {"model": ListingResult, "description": "Idempotent replay"}},
 )
-async def create_listing(body: ListingCreate, session: SessionDependency, response: Response):
+async def create_listing(body: ListingCreate, actor: Actor, session: SessionDependency, response: Response):
+    await inventory_owner(actor, body.source_inventory_id)
+    await wallet_owner(actor, body.seller_wallet_id)
     try:
         result = await service.create_listing(session, body)
     except (MarketError, InventoryError, EconomyError) as error:
@@ -55,13 +58,17 @@ async def create_listing(body: ListingCreate, session: SessionDependency, respon
 
 @router.get("/listings", response_model=list[ListingRead])
 async def list_listings(
-    session: SessionDependency,
+    actor: Actor, session: SessionDependency,
     listing_status: ListingStatus | None = Query(None, alias="status"),
     item_template_id: UUID | None = None,
     seller_player_id: UUID | None = None,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
+    if actor.role != "admin" and seller_player_id != actor.player_id:
+        if listing_status is not None and listing_status != "active":
+            raise HTTPException(403, "Only active public listings are visible")
+        listing_status = "active"
     return await service.list_listings(
         session, listing_status=listing_status, item_template_id=item_template_id,
         seller_player_id=seller_player_id, limit=limit, offset=offset,
@@ -69,9 +76,12 @@ async def list_listings(
 
 
 @router.get("/listings/{listing_id}", response_model=ListingRead)
-async def get_listing(listing_id: UUID, session: SessionDependency):
+async def get_listing(listing_id: UUID, actor: Actor, session: SessionDependency):
     try:
-        return await service.get_listing(session, listing_id)
+        listing = await service.get_listing(session, listing_id)
+        if actor.role != "admin" and listing.status != "active" and listing.seller_player_id != actor.player_id:
+            raise HTTPException(404, "Resource not found")
+        return listing
     except MarketError as error:
         raise _http_error(error) from error
 
@@ -81,8 +91,10 @@ async def get_listing(listing_id: UUID, session: SessionDependency):
     responses={200: {"model": PurchaseResult, "description": "Idempotent replay"}},
 )
 async def buy_listing(
-    listing_id: UUID, body: BuyRequest, session: SessionDependency, response: Response,
+    listing_id: UUID, body: BuyRequest, actor: Actor, session: SessionDependency, response: Response,
 ):
+    await inventory_owner(actor, body.buyer_inventory_id)
+    await wallet_owner(actor, body.buyer_wallet_id)
     try:
         result = await service.buy_listing(session, listing_id, body)
     except (MarketError, InventoryError, EconomyError) as error:
@@ -94,7 +106,9 @@ async def buy_listing(
 
 
 @router.post("/listings/{listing_id}/cancel", response_model=ListingResult)
-async def cancel_listing(listing_id: UUID, body: CancelRequest, session: SessionDependency):
+async def cancel_listing(listing_id: UUID, body: CancelRequest, actor: Actor, session: SessionDependency):
+    await listing_owner(actor, listing_id)
+    await inventory_owner(actor, body.return_inventory_id)
     try:
         return await service.cancel_listing(session, listing_id, body)
     except (MarketError, InventoryError, EconomyError) as error:
@@ -102,7 +116,8 @@ async def cancel_listing(listing_id: UUID, body: CancelRequest, session: Session
 
 
 @router.get("/purchases/{purchase_id}", response_model=PurchaseRead)
-async def get_purchase(purchase_id: UUID, session: SessionDependency):
+async def get_purchase(purchase_id: UUID, actor: Actor, session: SessionDependency):
+    await purchase_owner(actor, purchase_id)
     try:
         return await service.get_purchase(session, purchase_id)
     except MarketError as error:

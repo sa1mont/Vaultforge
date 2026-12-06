@@ -5,6 +5,8 @@ import type { Player, Rarity, Material } from '../api/types'
 import { inventoryName, integer, validMaterials } from '../lib/domain'
 import SectionHead from '../components/SectionHead.vue'
 const game=useGame()
+const bindUsername=ref(''), bindPassword=ref('')
+async function bind(){if(!game.selectedPlayerId)return;try{await game.mutate('/auth/admin/accounts',{username:bindUsername.value,password:bindPassword.value,player_id:game.selectedPlayerId})}finally{bindPassword.value=''}}
 const username=ref(''), item=reactive({code:'',name:'',rarity:'common' as Rarity,max_stack:100,icon:''})
 const currency=reactive({code:'',name:''}), walletCurrency=ref(''), capacity=ref(100)
 const bag=ref(''), itemId=ref(''), qty=ref(10), wallet=ref(''), amount=ref(100)
@@ -27,7 +29,8 @@ async function createRecipe(){if(!canRecipe.value)return;if(await game.mutate('/
 </script>
 <template>
  <SectionHead eyebrow="DEVELOPER / DATA WORKBENCH" title="Подготовка данных" description="Создавайте тестовые профили, валюты, предметы и рецепты через настоящий API."/>
- <div class="alert warning"><strong>Только локальная разработка.</strong> Здесь доступны административные операции без авторизации. Они действительно изменяют PostgreSQL.</div>
+ <div class="alert warning"><strong>Только локальная разработка.</strong> Здесь доступны административные операции только администратору. Они действительно изменяют PostgreSQL.</div>
+ <section class="panel"><h2>Привязка существующего профиля</h2><p>Выберите профиль в верхней панели. Привязка создаёт учётную запись Player; роль Admin выдаётся только через CLI.</p><form class="form-grid" @submit.prevent="bind"><label>Имя аккаунта<input v-model.trim="bindUsername" required minlength="3" maxlength="32" pattern="[a-z0-9_]{3,32}"/></label><label>Пароль<input v-model="bindPassword" required minlength="12" maxlength="128" type="password" autocomplete="new-password"/></label><button class="button primary" :disabled="game.busy||!game.selectedPlayerId">Привязать {{game.player?.username||'профиль'}}</button></form></section>
  <div class="setup-grid">
   <section class="panel"><h2>01 · Игрок</h2><form class="form" @submit.prevent="createPlayer"><label>Username<input v-model.trim="username" required minlength="3" maxlength="32" pattern="[a-z0-9_]{3,32}" placeholder="artisan"/></label><button class="button primary" :disabled="game.busy">Создать игрока</button></form><small>Сумка на 20 слотов создаётся автоматически.</small></section>
   <section class="panel"><h2>02 · Хранилище</h2><form class="form" @submit.prevent="warehouse"><label>Вместимость<input v-model.number="capacity" required type="number" min="1" max="500"/></label><button class="button" :disabled="game.busy||!game.player||game.inventories.some(i=>i.kind==='warehouse')">Создать склад</button></form><small class="muted">Один склад на игрока.</small></section>

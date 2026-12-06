@@ -19,46 +19,47 @@ class UsernameTaken(Exception):
 
 
 async def create_player(session: AsyncSession, username: str) -> PlayerProfile:
-    # Use a single transaction. A concurrent duplicate insert is handled
-    # by PostgreSQL rather than a vulnerable SELECT-then-INSERT check.
     async with session.begin():
-        statement = (
-            insert(Player)
-            .values(id=uuid4(), username=username)
-            .on_conflict_do_nothing(index_elements=[Player.username])
-            .returning(Player.id, Player.username, Player.created_at)
-        )
-        player = (await session.execute(statement)).one_or_none()
+        return await create_player_in_transaction(session, username)
 
-        if player is None:
-            raise UsernameTaken(username)
 
-        inventory = Inventory(
-            id=uuid4(),
-            player_id=player.id,
-            kind="bag",
-            capacity=DEFAULT_BAG_CAPACITY,
-        )
-        session.add(inventory)
-        await session.flush()
+async def create_player_in_transaction(session: AsyncSession, username: str) -> PlayerProfile:
+    if not session.in_transaction():
+        raise RuntimeError("Player creation requires a transaction")
+    statement = (
+        insert(Player)
+        .values(id=uuid4(), username=username)
+        .on_conflict_do_nothing(index_elements=[Player.username])
+        .returning(Player.id, Player.username, Player.created_at)
+    )
+    player = (await session.execute(statement)).one_or_none()
 
-        emit_event(session, "player.created", "player", player.id, [player.id], {
-            "inventory_id": str(inventory.id), "username": player.username,
-        })
-        profile = PlayerProfile(
-            id=player.id,
-            username=player.username,
-            created_at=player.created_at,
-            inventory=InventorySummary(
-                id=inventory.id,
-                kind=inventory.kind,
-                capacity=inventory.capacity,
-            ),
-        )
+    if player is None:
+        raise UsernameTaken(username)
 
-    # This line is reached only after the transaction has committed.
+    inventory = Inventory(
+        id=uuid4(),
+        player_id=player.id,
+        kind="bag",
+        capacity=DEFAULT_BAG_CAPACITY,
+    )
+    session.add(inventory)
+    await session.flush()
+
+    emit_event(session, "player.created", "player", player.id, [player.id], {
+        "inventory_id": str(inventory.id), "username": player.username,
+    })
+    profile = PlayerProfile(
+        id=player.id,
+        username=player.username,
+        created_at=player.created_at,
+        inventory=InventorySummary(
+            id=inventory.id,
+            kind=inventory.kind,
+            capacity=inventory.capacity,
+        ),
+    )
     return profile
-
 
 async def get_player(session: AsyncSession, player_id: UUID) -> PlayerProfile | None:
     statement = (

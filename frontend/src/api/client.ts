@@ -1,7 +1,7 @@
 import axios from 'axios'
 import type { Payload } from './types'
 
-const http = axios.create({ baseURL: '/api/v1', timeout: 12000, headers: { Accept: 'application/json' } })
+const http = axios.create({ baseURL: '/api/v1', timeout: 12000, headers: { Accept: 'application/json', 'X-Vaultforge-CSRF': '1' } })
 export class ApiFailure extends Error {
   constructor(message: string, readonly status: number | null, readonly uncertain: boolean) {
     super(message); this.name = 'ApiFailure'
@@ -10,6 +10,10 @@ export class ApiFailure extends Error {
 function failure(error: unknown): ApiFailure {
   if (!axios.isAxiosError(error)) return new ApiFailure(error instanceof Error ? error.message : 'Неизвестная ошибка', null, true)
   const status = error.response?.status ?? null
+  const path = error.config?.url ?? ''
+  if (status === 401 && !['/auth/login','/auth/register','/auth/token','/auth/me','/auth/logout'].includes(path)) {
+    window.dispatchEvent(new Event('vf-auth-required'))
+  }
   const detail: unknown = error.response?.data?.detail
   let message = status ? 'HTTP ' + status : 'Нет ответа от API. Проверьте подключение.'
   if (typeof detail === 'string') message = detail

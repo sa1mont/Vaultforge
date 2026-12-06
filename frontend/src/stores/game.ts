@@ -1,24 +1,26 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { ApiFailure, get, getAll, post } from '../api/client'
-import type { Player, Item, InventorySummary, Inventory, Currency, Wallet, Listing, Recipe, Job, EventRecord, CraftQueue, EventQueue, Payload, DomainEvent } from '../api/types'
+import type { DirectoryEntry, Player, Item, InventorySummary, Inventory, Currency, Wallet, Listing, Recipe, Job, EventRecord, CraftQueue, EventQueue, Payload, DomainEvent } from '../api/types'
 import { commandPayload, inventoryName, shortId } from '../lib/domain'
+import { useAuth } from './auth'
 import type { SocketStatus } from '../lib/socket'
 
 interface PendingCommand { path: string; body: Payload; playerId: string | null }
-const STORAGE = 'vaultforge.selected-player.v1'
-function readSelection(): string | null { try { return localStorage.getItem(STORAGE) } catch { return null } }
 export const useGame = defineStore('game', () => {
+  const auth = useAuth()
+  const directory = ref<DirectoryEntry[]>([])
   const players = ref<Player[]>([]), items = ref<Item[]>([]), currencies = ref<Currency[]>([]), recipes = ref<Recipe[]>([])
   const inventories = ref<Inventory[]>([]), wallets = ref<Wallet[]>([]), listings = ref<Listing[]>([]), ownListings = ref<Listing[]>([])
   const jobs = ref<Job[]>([]), events = ref<EventRecord[]>([]), liveEvents = ref<DomainEvent[]>([])
   const craftQueue = ref<CraftQueue | null>(null), eventQueue = ref<EventQueue | null>(null)
-  const selectedPlayerId = ref<string | null>(readSelection())
+  const selectedPlayerId = ref<string | null>(null)
   const player = computed(() => players.value.find(p => p.id === selectedPlayerId.value))
   const itemMap = computed(() => new Map(items.value.map(item => [item.id,item])))
   const loading = ref(false), busy = ref(false), error = ref(''), notice = ref(''), mutationError = ref('')
   const connection = ref<SocketStatus>('offline'), pendingCommand = ref<PendingCommand | null>(null)
   const updatedAt = ref<string | null>(null)
+  let commandEpoch = 0
   let generation = 0, queued = false, active: Promise<void> | null = null
   let debounce: ReturnType<typeof setTimeout> | null = null
 
@@ -26,23 +28,34 @@ export const useGame = defineStore('game', () => {
     if (selectedPlayerId.value === id) return
     selectedPlayerId.value = id; ++generation
     inventories.value = []; wallets.value = []; ownListings.value = []; jobs.value = []; events.value = []; liveEvents.value = []
-    try { if (id) localStorage.setItem(STORAGE, id); else localStorage.removeItem(STORAGE) } catch {}
   }
-  function selectPlayer(id: string | null) { setSelection(id); void refresh() }
+  function selectPlayer(id: string | null) {
+    if (!auth.user || (!auth.isAdmin && id!==auth.user.player_id)) return
+    setSelection(id); void refresh()
+  }
+  function resetSession() {
+    ++generation; ++commandEpoch; queued=false; clearTimer()
+    selectedPlayerId.value=null; directory.value=[]; players.value=[]; items.value=[]; currencies.value=[]; recipes.value=[]
+    inventories.value=[]; wallets.value=[]; listings.value=[]; ownListings.value=[]; jobs.value=[]; events.value=[]; liveEvents.value=[]
+    craftQueue.value=null; eventQueue.value=null; updatedAt.value=null; pendingCommand.value=null
+    error.value=''; notice.value=''; mutationError.value=''; busy.value=false
+  }
   async function load() {
     loading.value = true
     try {
       while (queued) {
         queued = false
         const rev = generation, id = selectedPlayerId.value
+        if (!auth.user) continue
+        const admin = auth.isAdmin
         try {
-          const [p, i, c, r, l, cq, eq] = await Promise.all([
-            getAll<Player>('/players'), getAll<Item>('/items'), getAll<Currency>('/economy/currencies'),
+          const [p, d, i, c, r, l, cq, eq] = await Promise.all([
+            getAll<Player>('/players'), getAll<DirectoryEntry>('/players/directory'), getAll<Item>('/items'), getAll<Currency>('/economy/currencies'),
             getAll<Recipe>('/crafting/recipes'), getAll<Listing>('/marketplace/listings', {status:'active'}),
-            get<CraftQueue>('/crafting/queue'), get<EventQueue>('/events/queue'),
+            admin ? get<CraftQueue>('/crafting/queue') : Promise.resolve(null), admin ? get<EventQueue>('/events/queue') : Promise.resolve(null),
           ])
           if (rev !== generation) continue
-          players.value = p
+          players.value = p; directory.value=d
           if (!id || !p.some(x => x.id === id)) {
             const next = p[0]?.id ?? null
             if (next !== id) { setSelection(next); queued = true; continue }
@@ -65,6 +78,7 @@ export const useGame = defineStore('game', () => {
     } finally { loading.value=false; active=null }
   }
   function refresh(): Promise<void> {
+    if (!auth.user) return Promise.resolve()
     queued=true
     if (!active) active=load()
     return active
@@ -77,15 +91,18 @@ export const useGame = defineStore('game', () => {
   function clearTimer() { if (debounce !== null) clearTimeout(debounce); debounce=null }
 
   async function execute<T>(path: string, body: Payload, idempotent: boolean, playerId: string | null): Promise<T | null> {
-    if (busy.value) return null
+    if (busy.value || !auth.user) return null
+    const rev=++commandEpoch
     busy.value=true; notice.value=''; mutationError.value=''
     try {
       const result = await post<T>(path, body)
+      if (rev!==commandEpoch) return null
       pendingCommand.value=null
       notice.value='Операция выполнена. Запрошено обновление данных.'
       await refresh()
       return result
     } catch (e) {
+      if (rev!==commandEpoch) return null
       mutationError.value = e instanceof Error ? e.message : 'Ошибка операции'
       if (e instanceof ApiFailure && e.uncertain) {
         if (idempotent) {
@@ -95,7 +112,7 @@ export const useGame = defineStore('game', () => {
       } else pendingCommand.value=null
       await refresh()
       return null
-    } finally { busy.value=false }
+    } finally { if (rev===commandEpoch) busy.value=false }
   }
   function mutate<T = unknown>(path: string, body: Payload, idempotent = false): Promise<T | null> {
     if (pendingCommand.value) {
@@ -113,7 +130,7 @@ export const useGame = defineStore('game', () => {
     mutationError.value='Предупреждение снято. Перед новой операцией сверьте состояние.'
   }
   function itemName(id: string) { return itemMap.value.get(id)?.name ?? shortId(id) }
-  function playerName(id: string) { return players.value.find(p=>p.id===id)?.username ?? shortId(id) }
+  function playerName(id: string) { return directory.value.find(p=>p.id===id)?.username ?? shortId(id) }
   function bagName(id: string) { const inv=inventories.value.find(x=>x.id===id); return inv?inventoryName(inv.kind):shortId(id) }
-  return {players,items,currencies,recipes,inventories,wallets,listings,ownListings,jobs,events,liveEvents,craftQueue,eventQueue,selectedPlayerId,player,itemMap,loading,busy,error,notice,mutationError,connection,pendingCommand,updatedAt,selectPlayer,refresh,invalidate,clearTimer,mutate,retryPending,clearPending,itemName,playerName,bagName}
+  return {directory,resetSession,players,items,currencies,recipes,inventories,wallets,listings,ownListings,jobs,events,liveEvents,craftQueue,eventQueue,selectedPlayerId,player,itemMap,loading,busy,error,notice,mutationError,connection,pendingCommand,updatedAt,selectPlayer,refresh,invalidate,clearTimer,mutate,retryPending,clearPending,itemName,playerName,bagName}
 })

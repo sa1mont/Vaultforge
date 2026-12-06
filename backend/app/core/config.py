@@ -32,6 +32,16 @@ class Settings(BaseSettings):
     events_relay_batch_size: int = Field(default=16, ge=1, le=50)
     events_relay_lease_seconds: int = Field(default=120, ge=90, le=600)
 
+    auth_jwt_secret: SecretStr | None = None
+    auth_session_minutes: int = Field(default=120, ge=5, le=1440)
+    auth_cookie_secure: bool = False
+    auth_allow_registration: bool = True
+    auth_allowed_origins: str = "http://127.0.0.1:8080,http://localhost:8080,http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:8001,http://localhost:8001"
+
+    @property
+    def allowed_origins(self) -> set[str]:
+        return {value.strip() for value in self.auth_allowed_origins.split(",") if value.strip()}
+
     @property
     def database_url(self) -> URL:
         return URL.create(

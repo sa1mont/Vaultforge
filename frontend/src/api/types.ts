@@ -29,3 +29,6 @@ export interface EventRecord extends DomainEvent { published_at: string | null; 
 export interface CraftQueue { pending: number; waiting: number; due: number; leased: number; retry_waiting: number }
 export interface EventQueue { pending: number; due: number; leased: number; retry_waiting: number; published: number }
 export type Payload = Record<string, unknown>
+
+export interface DirectoryEntry { id: UUID; username: string }
+export interface RecipientWallet { id: UUID; currency_code: string }

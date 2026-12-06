@@ -12,4 +12,6 @@ from app.modules.crafting.models import Recipe, RecipeInput, RecipeOutput, Craft
 
 from app.modules.events.models import OutboxEvent
 
-__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand", "Recipe", "RecipeInput", "RecipeOutput", "CraftingJob", "CraftingCommand", "OutboxEvent"]
+from app.modules.auth.models import Account, AuthSession
+
+__all__ = ["Player", "ItemTemplate", "Inventory", "InventoryStack", "Currency", "Wallet", "EconomyTransaction", "LedgerEntry", "MarketListing", "MarketPurchase", "MarketCommand", "Recipe", "RecipeInput", "RecipeOutput", "CraftingJob", "CraftingCommand", "OutboxEvent", "Account", "AuthSession"]

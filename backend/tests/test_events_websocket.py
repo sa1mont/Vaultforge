@@ -48,3 +48,22 @@ async def test_websocket_filters_duplicates_and_signals_redis_resubscribe():
     assert [message["type"] for message in sent] == ["event", "event", "resync_required"]
     assert sent[0]["event"]["id"] == str(own.id)
     assert sent[1]["event"]["id"] == str(market.id)
+
+
+@pytest.mark.asyncio
+async def test_private_market_event_only_invalidates_other_player():
+    player = uuid4()
+    other = EventEnvelope(id=uuid4(), event_type="marketplace.purchased", aggregate_type="listing",
+        aggregate_id=uuid4(), player_ids=[uuid4()], payload={"secret":"receipt"}, occurred_at=datetime.now(timezone.utc))
+    sent=[]
+    class PubSub:
+        count=0
+        async def get_message(self, **kwargs):
+            self.count+=1
+            if self.count>1: raise WebSocketDisconnect()
+            return {"type":"message","data":other.model_dump_json()}
+    class Socket:
+        async def send_json(self,body):sent.append(body)
+    with pytest.raises(WebSocketDisconnect):
+        await _forward(Socket(),PubSub(),player,private_only=True)
+    assert sent==[{"type":"resync_required"}]

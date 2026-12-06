@@ -2,6 +2,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from collections.abc import Awaitable, Callable
 from uuid import UUID
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -27,7 +28,7 @@ async def _receive_until_disconnect(socket: WebSocket) -> None:
             return
 
 
-async def _forward(socket: WebSocket, pubsub, player_id: UUID | None) -> None:
+async def _forward(socket: WebSocket, pubsub, player_id: UUID | None, private_only: bool = False) -> None:
     loop = asyncio.get_running_loop()
     next_heartbeat = loop.time() + 15
     recent = RecentEventIds()
@@ -43,14 +44,32 @@ async def _forward(socket: WebSocket, pubsub, player_id: UUID | None) -> None:
                 except (ValidationError, ValueError, TypeError):
                     logger.warning("Ignored invalid event envelope from Redis")
                 else:
-                    if visible_to(event, player_id) and recent.remember(event.id):
+                    if not visible_to(event, player_id) or not recent.remember(event.id):
+                        continue
+                    if private_only and player_id not in event.player_ids:
+                        # Other players' market changes invalidate public listings,
+                        # without revealing their purchase/transaction payload.
+                        await _send(socket, {"type": "resync_required"})
+                    else:
                         await _send(socket, {"type": "event", "event": event.model_dump(mode="json")})
         if loop.time() >= next_heartbeat:
             await _send(socket, {"type": "heartbeat"})
             next_heartbeat = loop.time() + 15
 
 
-async def stream_events(socket: WebSocket, player_id: UUID | None) -> None:
+class SessionExpired(Exception):
+    pass
+
+
+async def _watch_session(still_valid: Callable[[], Awaitable[bool]]) -> None:
+    while True:
+        await asyncio.sleep(5)
+        if not await still_valid():
+            raise SessionExpired()
+
+
+async def stream_events(socket: WebSocket, player_id: UUID | None, *, private_only: bool = False,
+                        still_valid: Callable[[], Awaitable[bool]] | None = None) -> None:
     await socket.accept()
     close_code = 1000
     try:
@@ -69,9 +88,11 @@ async def stream_events(socket: WebSocket, player_id: UUID | None) -> None:
                 await _send(socket, {"type": "ready", "schema_version": 1, "resync_required": True})
 
                 tasks = [
-                    asyncio.create_task(_forward(socket, pubsub, player_id)),
+                    asyncio.create_task(_forward(socket, pubsub, player_id, private_only)),
                     asyncio.create_task(_receive_until_disconnect(socket)),
                 ]
+                if still_valid is not None:
+                    tasks.append(asyncio.create_task(_watch_session(still_valid)))
                 try:
                     done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in done:
@@ -80,6 +101,8 @@ async def stream_events(socket: WebSocket, player_id: UUID | None) -> None:
                     for task in tasks:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
+    except SessionExpired:
+        close_code = 1008
     except WebSocketDisconnect:
         return
     except (RedisError, OSError, TimeoutError):

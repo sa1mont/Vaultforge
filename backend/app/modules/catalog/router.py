@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_session
+from app.modules.auth.dependencies import (Actor, Admin, player_scope, inventory_owner, wallet_owner, listing_owner, job_owner, transaction_owner, purchase_owner)
 from app.modules.catalog import service
 from app.modules.catalog.schemas import ItemTemplateCreate, ItemTemplateRead
 
@@ -14,7 +15,7 @@ SessionDependency = Annotated[AsyncSession, Depends(get_session)]
 
 
 @router.post("", response_model=ItemTemplateRead, status_code=status.HTTP_201_CREATED)
-async def create_template(body: ItemTemplateCreate, session: SessionDependency):
+async def create_template(body: ItemTemplateCreate, actor: Admin, session: SessionDependency):
     try:
         return await service.create_template(session, body)
     except service.ItemCodeTaken as error:
@@ -26,7 +27,7 @@ async def create_template(body: ItemTemplateCreate, session: SessionDependency):
 
 @router.get("", response_model=list[ItemTemplateRead])
 async def list_templates(
-    session: SessionDependency,
+    actor: Actor, session: SessionDependency,
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ):
@@ -34,7 +35,7 @@ async def list_templates(
 
 
 @router.get("/{item_id}", response_model=ItemTemplateRead)
-async def get_template(item_id: UUID, session: SessionDependency):
+async def get_template(item_id: UUID, actor: Actor, session: SessionDependency):
     item = await service.get_template(session, item_id)
     if item is None:
         raise HTTPException(

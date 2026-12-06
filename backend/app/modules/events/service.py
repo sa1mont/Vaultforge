@@ -50,14 +50,12 @@ def event_read(row: OutboxEvent) -> EventRead:
 
 async def list_events(
     session: AsyncSession, *, player_id: UUID | None, event_type: EventType | None,
-    limit: int, offset: int,
+    limit: int, offset: int, include_marketplace: bool = True,
 ) -> list[EventRead]:
     statement = select(OutboxEvent)
     if player_id is not None:
-        statement = statement.where(or_(
-            OutboxEvent.player_ids.contains([str(player_id)]),
-            OutboxEvent.event_type.startswith("marketplace."),
-        ))
+        own = OutboxEvent.player_ids.contains([str(player_id)])
+        statement = statement.where(or_(own, OutboxEvent.event_type.startswith("marketplace.")) if include_marketplace else own)
     if event_type is not None:
         statement = statement.where(OutboxEvent.event_type == event_type)
     rows = (await session.scalars(

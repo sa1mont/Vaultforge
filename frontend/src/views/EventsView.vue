@@ -1,15 +1,17 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useGame } from '../stores/game'
+import { useAuth } from '../stores/auth'
 import { eventLabels, time, shortId } from '../lib/domain'
 import SectionHead from '../components/SectionHead.vue'
 import EmptyState from '../components/EmptyState.vue'
+const auth=useAuth()
 const game=useGame(), type=ref(''), expanded=ref('')
 const events=computed(()=>game.events.filter(e=>!type.value||e.event_type===type.value))
 </script>
 <template>
  <SectionHead eyebrow="SYSTEM / EVENT BUS" title="Журнал событий" description="Transactional Outbox, состояние доставки и live-уведомления."><button class="button ghost" @click="game.refresh()">↻ Синхронизировать</button></SectionHead>
- <div class="stats-grid">
+ <div v-if="auth.isAdmin" class="stats-grid">
   <div class="stat"><span class="stat-label">Outbox pending</span><strong>{{game.eventQueue?.pending??'—'}}</strong><small>Ожидают публикации</small></div>
   <div class="stat"><span class="stat-label">Published</span><strong>{{game.eventQueue?.published??'—'}}</strong><small>Успешный Redis PUBLISH</small></div>
   <div class="stat"><span class="stat-label">Craft queue</span><strong>{{game.craftQueue?.pending??'—'}}</strong><small>Незавершённые задания</small></div>

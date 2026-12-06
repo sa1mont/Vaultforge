@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useGame } from '../stores/game'
+import { useAuth } from '../stores/auth'
 import { fmt, eventLabels, time } from '../lib/domain'
 import ItemIcon from '../components/ItemIcon.vue'
 import SectionHead from '../components/SectionHead.vue'
 import EmptyState from '../components/EmptyState.vue'
+const auth=useAuth()
 const game=useGame()
 const slots=computed(()=>game.inventories.reduce((sum,i)=>sum+i.used_slots,0))
 const capacity=computed(()=>game.inventories.reduce((sum,i)=>sum+i.capacity,0))
@@ -12,8 +14,8 @@ const count=computed(()=>game.inventories.reduce((sum,i)=>sum+i.slots.reduce((s,
 const pending=computed(()=>game.jobs.filter(j=>j.status==='pending').length)
 </script>
 <template>
-  <SectionHead eyebrow="ОБЗОР / COMMAND CENTER" :title="game.player ? 'Добро пожаловать, '+game.player.username : 'Кузница готова'" description="Управляйте ресурсами, валютой и производством в одном пространстве."><RouterLink to="/setup" class="button ghost">⚙ Подготовка данных</RouterLink></SectionHead>
-  <EmptyState v-if="!game.player" title="Нет выбранного игрока" description="Создайте первый профиль или выберите существующий в верхней панели." to="/setup" action="Создать игрока"/>
+  <SectionHead eyebrow="ОБЗОР / COMMAND CENTER" :title="game.player ? 'Добро пожаловать, '+game.player.username : 'Кузница готова'" description="Управляйте ресурсами, валютой и производством в одном пространстве."><RouterLink v-if="auth.isAdmin" to="/setup" class="button ghost">⚙ Подготовка данных</RouterLink></SectionHead>
+  <EmptyState v-if="!game.player" title="Нет выбранного игрока" description="Создайте первый профиль или выберите существующий в верхней панели." :to="auth.isAdmin?'/setup':undefined" action="Создать игрока"/>
   <template v-else>
     <div class="hero-banner"><div><span class="eyebrow gold">YOUR ECONOMY / LIVE STATE</span><h2>Кузница {{game.player.username}}</h2><p>Все показатели получены из API. Управляйте активами и наблюдайте за движением ресурсов.</p><RouterLink class="button primary" to="/inventory">Открыть инвентарь →</RouterLink></div><div class="hero-decoration" aria-hidden="true">⟐</div></div>
     <div class="stats-grid">
@@ -24,7 +26,7 @@ const pending=computed(()=>game.jobs.filter(j=>j.status==='pending').length)
     </div>
     <div class="split-grid">
       <section class="panel"><div class="panel-head"><h2>Кошельки</h2><RouterLink to="/wallets" class="link">Все →</RouterLink></div>
-        <div v-if="!game.wallets.length" class="muted">Нет кошельков. <RouterLink to="/setup">Создать</RouterLink></div>
+        <div v-if="!game.wallets.length" class="muted">Нет кошельков. <RouterLink to="/wallets">Создать</RouterLink></div>
         <div v-for="w in game.wallets" :key="w.id" class="record"><span class="coin">◉</span><div class="record-main"><b>{{game.currencies.find(c=>c.code===w.currency_code)?.name || w.currency_code}}</b><small>{{w.currency_code.toUpperCase()}}</small></div><strong class="gold">{{fmt(w.balance)}}</strong></div>
       </section>
       <section class="panel"><div class="panel-head"><h2>Содержимое инвентарей</h2><RouterLink to="/inventory" class="link">Инвентарь →</RouterLink></div>

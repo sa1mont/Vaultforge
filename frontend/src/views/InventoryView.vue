@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useGame } from '../stores/game'
+import { useAuth } from '../stores/auth'
 import { fmt, inventoryName, rarityNames, slotItems, integer } from '../lib/domain'
 import SectionHead from '../components/SectionHead.vue'
 import ItemIcon from '../components/ItemIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+const auth=useAuth()
 const game=useGame()
 const selectedId=ref(''), slot=ref<number|null>(null), targetId=ref(''), targetSlot=ref(-1), amount=ref(1)
 const inventory=computed(()=>game.inventories.find(i=>i.id===selectedId.value))
@@ -15,12 +17,13 @@ watch(selectedId,()=>{slot.value=null; targetId.value=selectedId.value; targetSl
 watch(targetId,()=>targetSlot.value=-1)
 watch(slot,()=>amount.value=1)
 const canMove=computed(()=>!!stack.value && !!target.value && integer(amount.value,1,stack.value.quantity) && integer(targetSlot.value,0,target.value.capacity-1) && !(targetId.value===selectedId.value&&targetSlot.value===slot.value))
+async function createWarehouse(){if(game.selectedPlayerId)await game.mutate('/inventories',{player_id:game.selectedPlayerId,kind:'warehouse',capacity:100})}
 async function move(){if(!canMove.value||!stack.value)return; await game.mutate('/inventories/'+selectedId.value+'/move',{source_slot:stack.value.slot_index,target_inventory_id:targetId.value,target_slot:targetSlot.value,quantity:amount.value})}
 async function remove(){if(!stack.value||!integer(amount.value,1,stack.value.quantity))return;if(!window.confirm('Списать выбранное количество безвозвратно?'))return;await game.mutate('/inventories/'+selectedId.value+'/remove',{slot_index:stack.value.slot_index,quantity:amount.value})}
 </script>
 <template>
- <SectionHead eyebrow="ASSETS / STORAGE" title="Инвентарь" description="Выберите слот, просмотрите предмет или переместите стопку."><RouterLink to="/setup" class="button ghost">+ Выдать ресурсы</RouterLink></SectionHead>
- <EmptyState v-if="!inventory" title="Нет инвентаря" description="Выберите или создайте игрока." to="/setup" action="Подготовка"/>
+ <SectionHead eyebrow="ASSETS / STORAGE" title="Инвентарь" description="Выберите слот, просмотрите предмет или переместите стопку."><RouterLink v-if="auth.isAdmin" to="/setup" class="button ghost">+ Выдать ресурсы</RouterLink><button v-else-if="game.player&&!game.inventories.some(i=>i.kind==='warehouse')" class="button ghost" :disabled="game.busy" @click="createWarehouse">+ Склад (100 слотов)</button></SectionHead>
+ <EmptyState v-if="!inventory" title="Нет инвентаря" description="Выберите или создайте игрока." :to="auth.isAdmin?'/setup':undefined" action="Подготовка"/>
  <template v-else>
   <div class="tabs"><button v-for="inv in game.inventories" :key="inv.id" class="tab" :class="{selected:selectedId===inv.id}" @click="selectedId=inv.id">{{inventoryName(inv.kind)}} <span class="chip">{{inv.used_slots}}/{{inv.capacity}}</span></button></div>
   <div class="inventory-layout">

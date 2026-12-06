@@ -61,15 +61,31 @@ events=[{"id":uid(),"event_type":kind,"schema_version":1,"aggregate_type":"inven
          "next_attempt_at":None,"last_error":None} for kind in ["inventory.changed","crafting.completed","economy.transaction","player.created"]]
 requests=[]
 fail_craft_once=True
+session_user=None
+admin_account={"id":uid(),"username":"admin","player_id":alice,"role":"admin"}
+player_account={"id":uid(),"username":"artisan","player_id":alice,"role":"player"}
 
 def serve(route):
-    global fail_craft_once
+    global fail_craft_once, session_user
     from urllib.parse import parse_qs
     req = route.request
     parsed = urlparse(req.url)
     path = parsed.path.removeprefix("/api/v1")
     query = parse_qs(parsed.query)
     player = query.get("player_id",[None])[0]
+    if path=="/auth/me":
+        return route.fulfill(json=session_user) if session_user else route.fulfill(status=401,json={"detail":"Authentication required"})
+    if path=="/auth/login":
+        body=req.post_data_json
+        session_user=admin_account if body["username"]=="admin" else player_account
+        return route.fulfill(json=session_user)
+    if path=="/auth/logout":
+        session_user=None
+        return route.fulfill(json={"status":"logged_out"})
+    if session_user is None:
+        return route.fulfill(status=401,json={"detail":"Authentication required"})
+    if path in ("/events/queue","/crafting/queue") and session_user["role"]!="admin":
+        return route.fulfill(status=403,json={"detail":"Administrator role required"})
     if req.method == "POST":
         body=req.post_data_json
         requests.append((path,body))
@@ -102,7 +118,9 @@ def serve(route):
         # No unexpected endpoint is allowed to mutate anything.
         return route.fulfill(status=400,json={"detail":"unexpected test POST: "+path})
     data=None
-    if path=="/players": data=players
+    if path=="/players": data=players if session_user["role"]=="admin" else [p for p in players if p["id"]==session_user["player_id"]]
+    elif path=="/players/directory": data=[{"id":p["id"],"username":p["username"]} for p in players]
+    elif path=="/economy/recipients": data=[{"id":w["id"],"currency_code":w["currency_code"]} for w in wallets if w["player_id"]==player]
     elif path=="/items": data=items
     elif path=="/economy/currencies": data=[{"code":"gold","name":"Gold"}]
     elif path=="/crafting/recipes": data=recipes
@@ -147,6 +165,10 @@ try:
         page.route_web_socket("**/api/v1/events/ws**",live)
         base=f"http://127.0.0.1:{server.server_port}"
         page.goto(base)
+        expect(page.get_by_role("heading",name="Вход в кузницу")).to_be_visible()
+        page.get_by_label("Имя пользователя").fill("admin")
+        page.get_by_label("Пароль",exact=True).fill("test password 123")
+        page.get_by_role("button",name="Войти",exact=True).click()
         expect(page.get_by_role("heading",name="Кузница artisan")).to_be_visible(timeout=15000)
         expect(page.get_by_text("1 250",exact=True)).to_be_visible()
         expect(page.locator(".connection")).to_have_text("Live")
@@ -193,8 +215,19 @@ try:
         expect(page.get_by_text("235",exact=True)).to_be_visible()
         page.set_viewport_size({"width":360,"height":800})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "Mobile horizontal overflow"
+        page.get_by_role("button",name="Выйти",exact=True).click()
+        expect(page.get_by_role("heading",name="Вход в кузницу")).to_be_visible()
+        page.get_by_label("Имя пользователя").fill("artisan")
+        page.get_by_label("Пароль",exact=True).fill("test password 123")
+        page.get_by_role("button",name="Войти",exact=True).click()
+        expect(page.get_by_role("heading",name="Кузница artisan")).to_be_visible()
+        expect(page.get_by_label("Выбор игрока")).to_be_disabled()
+        expect(page.get_by_role("link",name="Подготовка данных")).to_have_count(0)
+        page.goto(base+"/setup")
+        expect(page.get_by_role("heading",name="Доступ ограничен")).to_be_visible()
+        expect(page.get_by_role("heading",name="07 · Конструктор рецептов")).to_have_count(0)
         assert not failures, failures
         browser.close()
-        print("Browser smoke OK: 7 pages, live invalidation, player switch, move, buy, idempotent retry, transfer, event details, mobile.")
+        print("Browser smoke OK: login/logout, RBAC UI, 7 pages, live invalidation, player switch, move, buy, idempotent retry, transfer, event details, mobile.")
 finally:
     server.shutdown()

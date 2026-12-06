@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useGame } from '../stores/game'
+import { useAuth } from '../stores/auth'
 import { craftAllowed, craftRequirements, duration, inventoryName, fmt, remainingSeconds, statusNames, time } from '../lib/domain'
 import type { Job } from '../api/types'
 import SectionHead from '../components/SectionHead.vue'
 import ItemIcon from '../components/ItemIcon.vue'
 import EmptyState from '../components/EmptyState.vue'
+const auth=useAuth()
 const game=useGame()
 const recipeId=ref(''), sourceId=ref(''), outputId=ref(''), batch=ref(1), showHistory=ref(false), finishBag=ref(''), now=ref(Date.now())
 let timer: ReturnType<typeof setInterval>|undefined
@@ -27,10 +29,10 @@ async function settle(job:Job,action:'complete'|'cancel'){
 function progress(job:Job){return job.status==='completed'?100:job.status==='cancelled'?0:Math.min(100,Math.max(0,100*(now.value-Date.parse(job.started_at))/(job.duration_seconds*1000)))}
 </script>
 <template>
- <SectionHead eyebrow="PRODUCTION / WORKSHOP" title="Мастерская" description="Рецепты, пакетное производство и автоматически выполняемые задания."><RouterLink to="/setup" class="button ghost">+ Создать рецепт</RouterLink></SectionHead>
+ <SectionHead eyebrow="PRODUCTION / WORKSHOP" title="Мастерская" description="Рецепты, пакетное производство и автоматически выполняемые задания."><RouterLink v-if="auth.isAdmin" to="/setup" class="button ghost">+ Создать рецепт</RouterLink></SectionHead>
  <div class="split-grid wide-left">
   <section class="panel"><div class="panel-head"><h2>Рецепты</h2><span class="chip">{{game.recipes.length}} доступно</span></div>
-   <EmptyState v-if="!game.recipes.length" title="Нет рецептов" description="Создайте шаблоны ингредиентов и рецепт в разделе подготовки." to="/setup" action="Настроить"/>
+   <EmptyState v-if="!game.recipes.length" title="Нет рецептов" description="Создайте шаблоны ингредиентов и рецепт в разделе подготовки." :to="auth.isAdmin?'/setup':undefined" action="Настроить"/>
    <template v-else>
     <div class="recipe-list"><button v-for="r in game.recipes" :key="r.id" class="recipe-button" :class="{selected:recipeId===r.id}" @click="recipeId=r.id"><span>⚒</span><span class="record-main"><b>{{r.name}}</b><small>{{duration(r.duration_seconds)}} / цикл</small></span><span>›</span></button></div>
     <div v-if="recipe" class="recipe-preview"><h3>{{recipe.name}}</h3><div class="ingredients"><div v-for="m in requirements" :key="m.item_template_id" class="ingredient"><ItemIcon :name="game.itemName(m.item_template_id)" :rarity="game.itemMap.get(m.item_template_id)?.rarity"/><div class="record-main"><b>{{game.itemName(m.item_template_id)}}</b><small :class="m.available>=m.required?'positive':'negative'">{{fmt(m.available)}} / {{fmt(m.required)}}</small></div></div></div><div class="transform-arrow">↓ Результат</div>
